@@ -69,7 +69,7 @@ extension _PlayerShellWidgetsExtension on _MainScreenState {
                 : PageView.builder(
                     controller: _pageController,
                     physics: const BouncingScrollPhysics(),
-                    itemCount: 3,
+                    itemCount: 2,
                     onPageChanged: (index) {
                       debugPrint('PageView onPageChanged index=$index');
                       _mainShellSetState(() {
@@ -87,11 +87,6 @@ extension _PlayerShellWidgetsExtension on _MainScreenState {
                             builder: (_) => buildHomeTab(),
                           );
                         case 1:
-                          return _KeepAlivePage(
-                            key: const PageStorageKey('now_playing_keep_alive'),
-                            builder: (_) => _buildNowPlayingTab(),
-                          );
-                        case 2:
                           return _KeepAlivePage(
                             key: const PageStorageKey('library_keep_alive'),
                             builder: (_) => buildLibraryTab(),
@@ -151,20 +146,11 @@ extension _PlayerShellWidgetsExtension on _MainScreenState {
                         ),
                         Expanded(
                           child: _NavBarItem(
-                            icon: Icons.album_rounded,
-                            label: 'Now Playing',
-                            isDarkMode: _isDarkMode,
-                            isSelected: _navIndex == 1,
-                            onTap: () => _selectRootTab(1),
-                          ),
-                        ),
-                        Expanded(
-                          child: _NavBarItem(
                             icon: Icons.library_music_rounded,
                             label: 'Library',
                             isDarkMode: _isDarkMode,
-                            isSelected: _navIndex == 2,
-                            onTap: () => _selectRootTab(2),
+                            isSelected: _navIndex == 1,
+                            onTap: () => _selectRootTab(1),
                           ),
                         ),
                       ],
@@ -178,7 +164,7 @@ extension _PlayerShellWidgetsExtension on _MainScreenState {
             listenable: _nowPlaying,
             builder: (context, _) {
               final hasCurrentTrack = _nowPlaying.hasCurrentTrack;
-              final shouldShowMiniPlayer = hasCurrentTrack && _navIndex != 1;
+              final shouldShowMiniPlayer = hasCurrentTrack;
               if (!shouldShowMiniPlayer) {
                 return const SizedBox.shrink();
               }
@@ -194,7 +180,7 @@ extension _PlayerShellWidgetsExtension on _MainScreenState {
                     player: _player,
                     onNext: () => _playNext(),
                     onPrev: () => _playPrev(),
-                    onOpenNowPlaying: () => _selectRootTab(1),
+                    onOpenNowPlaying: _openNowPlayingPage,
                     resolveMiniPlayerTrack: _resolveMiniPlayerTrack,
                     onPlayFromQueue: (track, index) => _playQueueIndex(index),
                     isDarkMode: _isDarkMode,

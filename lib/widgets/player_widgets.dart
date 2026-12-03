@@ -2004,8 +2004,12 @@ class _FullScreenPlayerSheetState extends State<_FullScreenPlayerSheet> {
                   ),
                   if (provider != null)
                     Positioned.fill(
-                      child: ImageFiltered(
-                        imageFilter: ImageFilter.blur(sigmaX: 160, sigmaY: 160),
+                      // 64 σ at this opacity behind the 2× scaled cover is
+                      // visually indistinguishable from 160 σ, and far cheaper:
+                      // this subtree is rebuilt on every playback event.
+                      child: RepaintBoundary(
+                        child: ImageFiltered(
+                        imageFilter: ImageFilter.blur(sigmaX: 64, sigmaY: 64),
                         child: Opacity(
                           opacity: widget.isDarkMode ? 0.12 : 0.08,
                           child: Transform.scale(
@@ -2017,6 +2021,7 @@ class _FullScreenPlayerSheetState extends State<_FullScreenPlayerSheet> {
                             ),
                           ),
                         ),
+                      ),
                       ),
                     ),
                   Positioned.fill(

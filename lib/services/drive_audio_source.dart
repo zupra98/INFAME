@@ -12,6 +12,14 @@ class DriveAudioSource extends StreamAudioSource {
   final int? knownSourceLength;
   static Future<void> Function(String fileId)? onEndReached;
 
+  /// One client for every range request.
+  ///
+  /// Building a client per request meant every chunk paid for its own TLS
+  /// handshake, which kept the radio awake for the whole track. The client is
+  /// shared, so it is never closed here; cancelling the body subscription
+  /// releases the connection instead.
+  static final http.Client _sharedClient = http.Client();
+
   DriveAudioSource(
     this.fileId,
     this.token, {
@@ -21,7 +29,6 @@ class DriveAudioSource extends StreamAudioSource {
 
   @override
   Future<StreamAudioResponse> request([int? start, int? end]) async {
-    final client = http.Client();
     final uri = Uri.parse(
         'https://www.googleapis.com/drive/v3/files/$fileId?alt=media');
 
@@ -51,7 +58,7 @@ class DriveAudioSource extends StreamAudioSource {
       ..headers.addAll(headers)
       ..followRedirects = false;
 
-    final response = await client.send(request);
+    final response = await _sharedClient.send(request);
 
     if (response.isRedirect && response.headers.containsKey('location')) {
       final redirectUri = Uri.parse(response.headers['location']!);
@@ -61,28 +68,17 @@ class DriveAudioSource extends StreamAudioSource {
         secondRequest.headers['Range'] = rangeHeader;
       }
 
-      final finalResponse = await client.send(secondRequest);
-      return _handleResponse(
-        finalResponse,
-        start,
-        end,
-        client,
-      );
+      final finalResponse = await _sharedClient.send(secondRequest);
+      return _handleResponse(finalResponse, start, end);
     }
 
-    return _handleResponse(
-      response,
-      start,
-      end,
-      client,
-    );
+    return _handleResponse(response, start, end);
   }
 
   Future<StreamAudioResponse> _handleResponse(
     http.StreamedResponse res,
     int? start,
     int? end,
-    http.Client client,
   ) async {
     final safeStart = start ?? 0;
     final requestedRange = start != null || end != null;
@@ -98,7 +94,6 @@ class DriveAudioSource extends StreamAudioSource {
       debugPrint(
         'DriveAudioSource 416 file=$fileId requestedStart=$safeStart requestedEnd=$end knownSourceLength=$totalSize',
       );
-      client.close();
       throw Exception(
         'Drive API Error: 416 requested range not satisfiable '
         '(start=$safeStart end=$end sourceLength=$totalSize)',
@@ -107,7 +102,6 @@ class DriveAudioSource extends StreamAudioSource {
 
     if (res.statusCode != 200 && res.statusCode != 206) {
       final body = await res.stream.bytesToString();
-      client.close();
       throw Exception('Drive API Error: ${res.statusCode} - $body');
     }
 
@@ -118,7 +112,6 @@ class DriveAudioSource extends StreamAudioSource {
       debugPrint(
         'DriveAudioSource response status=${res.statusCode} offset=$safeStart contentLength=${res.contentLength} sourceLength=unknown',
       );
-      client.close();
       throw Exception(
         'Drive ignored range for seek (status=${res.statusCode}, start=$safeStart). '
         'Body: $body',
@@ -163,25 +156,32 @@ class DriveAudioSource extends StreamAudioSource {
       'DriveAudioSource response status=${res.statusCode} offset=$responseOffset contentLength=$contentLength sourceLength=$totalSize',
     );
 
-    final wrappedStream = res.stream.transform(
-      StreamTransformer<List<int>, List<int>>.fromHandlers(
-        handleData: (data, sink) => sink.add(data),
-        handleError: (error, stackTrace, sink) {
-          client.close();
-          sink.addError(error, stackTrace);
-        },
-        handleDone: (sink) {
-          client.close();
-          sink.close();
-        },
-      ),
-    );
+    // Forward the response body as it arrives instead of buffering the whole
+    // chunk in memory. Cancelling the controller (just_audio seeking or
+    // dropping the source) cancels the body subscription, which frees the
+    // connection for the shared client.
+    StreamSubscription<List<int>>? bodySub;
+    final controller = StreamController<List<int>>();
+
+    controller.onListen = () {
+      bodySub = res.stream.listen(
+        controller.add,
+        onError: controller.addError,
+        onDone: controller.close,
+        cancelOnError: true,
+      );
+    };
+
+    controller.onCancel = () async {
+      await bodySub?.cancel();
+      bodySub = null;
+    };
 
     return StreamAudioResponse(
       sourceLength: totalSize,
       contentLength: contentLength,
       offset: responseOffset,
-      stream: wrappedStream,
+      stream: controller.stream,
       contentType: responseContentType,
     );
   }

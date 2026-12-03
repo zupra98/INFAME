@@ -33,6 +33,7 @@ import 'services/infame_audio_handler.dart';
 import 'widgets/glassy_container.dart';
 
 part 'services/drive_utils.dart';
+part 'services/track_audio_cache.dart';
 part 'services/metadata_service.dart';
 part 'services/local_file_source.dart';
 part 'screens/home_tab.dart';
@@ -441,8 +442,21 @@ class MainScreen extends StatefulWidget {
 
 class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
   GoogleSignInAccount? _user;
-  final AudioPlayer _player = AudioPlayer();
+
+  // just_audio defaults to a 50 s min/max read-ahead, which keeps the radio
+  // busy far longer than playback needs. 10/30 s is plenty for range streams.
+  final AudioPlayer _player = AudioPlayer(
+    audioLoadConfiguration: const AudioLoadConfiguration(
+      androidLoadControl: AndroidLoadControl(
+        minBufferDuration: Duration(seconds: 10),
+        maxBufferDuration: Duration(seconds: 30),
+        bufferForPlaybackDuration: Duration(seconds: 3),
+        bufferForPlaybackAfterRebufferDuration: Duration(seconds: 5),
+      ),
+    ),
+  );
   StreamSubscription<ProcessingState>? _processingStateSub;
+  StreamSubscription<bool>? _playingSub;
   StreamSubscription<PlayerState>? _playerStateSub;
   StreamSubscription<PlaybackEvent>? _playbackEventSub;
   StreamSubscription<Duration?>? _durationSub;
@@ -745,7 +759,10 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
       await _trySilentSignIn();
 
       FlutterForegroundTask.addTaskDataCallback(_onMetadataTaskData);
-      _startMetadataProgressPolling();
+      // One probe at startup, not a permanent 1 s timer: if a scan from a
+      // previous session is still running, _applyMetadataProgressData starts
+      // following it.
+      unawaited(_pollMetadataProgressSnapshot());
 
       await Future<void>.delayed(const Duration(milliseconds: 180));
       await _requestForegroundMetadataPermissions();
@@ -874,7 +891,9 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
       _syncAudioServicePlaybackState();
     });
     _durationSub = _player.durationStream.listen(_cacheCurrentPlaybackDuration);
-    _startPlaybackEndWatchdog();
+    // The watchdog only has a job while audio is actually playing.
+    _playingSub =
+        _player.playingStream.listen((_) => _onPlaybackActiveChanged());
     DriveAudioSource.onEndReached = (fileId) async {
       if (!mounted) return;
       final currentTrack = _nowPlaying.track ?? _nowPlaying.currentTrack;
@@ -893,9 +912,10 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
   void dispose() {
     FlutterForegroundTask.removeTaskDataCallback(_onMetadataTaskData);
     DriveAudioSource.onEndReached = null;
-    _metadataProgressPoller?.cancel();
+    _stopMetadataProgressPolling();
     _pendingAlbumCoverFlushTimer?.cancel();
-    _playbackEndWatchdog?.cancel();
+    _stopPlaybackEndWatchdog();
+    _playingSub?.cancel();
     _processingStateSub?.cancel();
     _playerStateSub?.cancel();
     _playbackEventSub?.cancel();
@@ -3370,6 +3390,11 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     _pollMetadataProgressSnapshot();
   }
 
+  void _stopMetadataProgressPolling() {
+    _metadataProgressPoller?.cancel();
+    _metadataProgressPoller = null;
+  }
+
   Future<void> _pollMetadataProgressSnapshot() async {
     try {
       String? raw = await FlutterForegroundTask.getData<String>(
@@ -3447,9 +3472,14 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     // duration/index maps back to SharedPreferences. First merge the results
     // saved by the background service, then refresh album covers and UI state.
     if (wasRunning && !running) {
+      _stopMetadataProgressPolling();
       _flushPendingAlbumCovers();
       _finalMetadataRefreshDone = true;
       _syncForegroundMetadataResults();
+    } else if (!wasRunning && running) {
+      // A scan is running (started here, or still alive from before a
+      // restart): poll its progress while it lasts.
+      _startMetadataProgressPolling();
     }
   }
 
@@ -3489,11 +3519,15 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
         playSound: false,
       ),
       foregroundTaskOptions: ForegroundTaskOptions(
-        eventAction: ForegroundTaskEventAction.repeat(3000),
+        // Progress is published by the task itself at real milestones; the
+        // 3 s repeat only kept a timer (and the CPU) awake during the scan.
+        eventAction: ForegroundTaskEventAction.nothing(),
         autoRunOnBoot: false,
         autoRunOnMyPackageReplaced: false,
-        allowWakeLock: true,
-        allowWifiLock: true,
+        // A Wi-Fi lock held by the foreground service kept the radio up for the
+        // whole scan, whether or not it was transferring.
+        allowWakeLock: false,
+        allowWifiLock: false,
       ),
     );
   }
@@ -3559,6 +3593,22 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     return 'Recommended. Real blur only on fixed UI like nav and player, fake glass in scrolling lists.';
   }
 
+  /// Explicit on/off for the performance profile. The cycling action row this
+  /// replaced left no way to tell what the current mode actually did.
+  void _setPerformanceMode(bool enabled, [StateSetter? setSheetState]) {
+    final next = enabled ? glassModePerformance : _glassModeBalanced;
+    if (next == _glassMode) {
+      setSheetState?.call(() {});
+      return;
+    }
+    setState(() {
+      _glassMode = next;
+      glassModeNotifier.value = next;
+    });
+    setSheetState?.call(() {});
+    _saveUiPreferences();
+  }
+
   void _cycleGlassMode([StateSetter? setSheetState]) {
     final next = _glassMode == glassModePerformance
         ? _glassModeBalanced
@@ -3589,7 +3639,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
   }
 
   void _selectRootTab(int index, {bool animate = true}) {
-    if (index < 0 || index > 2) return;
+    if (index < 0 || index > 1) return;
 
     debugPrint('MainTab select requested index=$index');
     setState(() {
@@ -3748,6 +3798,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
       _finalMetadataRefreshDone = false;
     });
     _settingsSheetSetState?.call(() {});
+    _startMetadataProgressPolling();
 
     if (await FlutterForegroundTask.isRunningService) {
       await FlutterForegroundTask.stopService();
@@ -3764,6 +3815,8 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     );
 
     if (result is ServiceRequestFailure) {
+      // Nothing will ever publish progress now: stop following it.
+      _stopMetadataProgressPolling();
       if (mounted) {
         setState(() => _loadingMetadata = false);
         _showError('Could not start metadata service: ${result.error}');
@@ -3781,6 +3834,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
       _metadataPhase = 'Cancelled';
     });
     _settingsSheetSetState?.call(() {});
+    _stopMetadataProgressPolling();
 
     final cancelledPayload = {
       'type': 'metadata_progress',
@@ -4231,7 +4285,9 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
         );
       }
 
-      Future<void> writeMetadata(TrackMetadata metadata) async {
+      // Real tags may be persisted. A filename guess must never be: once a bad
+      // guess is on disk it looks fresh forever and the real tag is never read.
+      Future<void> writeRealMetadata(TrackMetadata metadata) async {
         if (persistImmediately) {
           await _metaStore.put(file, metadata);
         } else {
@@ -4239,8 +4295,12 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
         }
       }
 
+      void writeGuessMetadata(TrackMetadata metadata) {
+        _metaStore.putMemoryGuess(file, metadata);
+      }
+
       if (fastResult != null && fastResult.hasUsefulText) {
-        await writeMetadata(
+        await writeRealMetadata(
           TrackMetadata(
             title: fastResult.title?.trim().isNotEmpty == true
                 ? fastResult.title!.trim()
@@ -4270,8 +4330,10 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
         return;
       }
 
-      if (textOnly) {
-        await writeMetadata(
+      // textOnly, or a container that parsed but carried no tags: downloading
+      // the whole track cannot add tags it does not have.
+      if (textOnly || fastResult != null) {
+        writeGuessMetadata(
           TrackMetadata(
             title: fallback['title'] ?? file.name ?? 'Unknown',
             artist: fallback['artist'] ?? 'Unknown Artist',
@@ -4310,21 +4372,27 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
           ? metadata.album!.trim()
           : null;
 
-      await writeMetadata(
-        TrackMetadata(
-          title: title,
-          artist: artist,
-          album: album,
-          year: null,
-          genre: null,
-          trackNumber: metadata.trackNumber,
-          discNumber: metadata.discNumber,
-          coverPath: embeddedCoverPath,
-          modifiedTime: file.modifiedTime?.toIso8601String(),
-          size: file.size,
-          durationMs: metadataDurationMs,
-        ),
+      final finalMetadata = TrackMetadata(
+        title: title,
+        artist: artist,
+        album: album,
+        year: null,
+        genre: null,
+        trackNumber: metadata.trackNumber,
+        discNumber: metadata.discNumber,
+        coverPath: embeddedCoverPath,
+        modifiedTime: file.modifiedTime?.toIso8601String(),
+        size: file.size,
+        durationMs: metadataDurationMs,
       );
+      final foundRealTags = (metadata.title ?? '').trim().isNotEmpty ||
+          (metadata.artist ?? '').trim().isNotEmpty ||
+          (metadata.album ?? '').trim().isNotEmpty;
+      if (foundRealTags) {
+        await writeRealMetadata(finalMetadata);
+      } else {
+        writeGuessMetadata(finalMetadata);
+      }
 
       if (refreshUi) {
         _nowPlaying.refresh();
@@ -4496,6 +4564,15 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
       }
 
       setState(() => _albumMetadataLoading = false);
+
+      // "Load metadata" runs textOnly, so it never read embedded artwork and an
+      // album without a cover stayed blank until the artwork menu was opened.
+      // Resolve the cover here with the same embedded-then-online path.
+      if (_viewingAlbum != null &&
+          _albumCoverForIndex(_viewingAlbum!).trim().isEmpty) {
+        await _refreshCurrentAlbumCover();
+        if (!mounted) return;
+      }
 
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
@@ -7117,10 +7194,27 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
 
   void _startPlaybackEndWatchdog() {
     _playbackEndWatchdog?.cancel();
+    _watchdogNearEndTicks = 0;
+    _lastWatchdogPosition = Duration.zero;
     _playbackEndWatchdog = Timer.periodic(
       const Duration(milliseconds: 450),
       (_) => _checkPlaybackEndWatchdog(),
     );
+  }
+
+  void _stopPlaybackEndWatchdog() {
+    _playbackEndWatchdog?.cancel();
+    _playbackEndWatchdog = null;
+    _lastWatchdogPosition = Duration.zero;
+    _watchdogNearEndTicks = 0;
+  }
+
+  void _onPlaybackActiveChanged() {
+    if (_player.playing) {
+      if (_playbackEndWatchdog == null) _startPlaybackEndWatchdog();
+    } else {
+      _stopPlaybackEndWatchdog();
+    }
   }
 
   void _checkPlaybackEndWatchdog() {
@@ -7380,13 +7474,26 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
 
       final knownSourceLength = int.tryParse(activeFile.size ?? '') ??
           int.tryParse(_libraryTrackIndex[activeFileId]?['size'] ?? '');
+      // Play from disk when the track is already cached, and wait briefly for a
+      // first download so even the first play is local. Only fall back to the
+      // streaming source when nothing could be cached in time.
+      final cachedAudio = isLocalTrack
+          ? null
+          : await TrackAudioCache.instance.ensureCurrent(activeFile, token);
+      if (requestSerial != _playRequestSerial) return;
+
       final source = isLocalTrack
           ? AudioSource.uri(DriveUtils.localAudioUri(activeFile)!)
-          : DriveAudioSource(
-              activeFileId,
-              token,
-              knownSourceLength: knownSourceLength,
-            );
+          : cachedAudio != null
+              ? AudioSource.uri(Uri.file(cachedAudio.path))
+              : DriveAudioSource(
+                  activeFileId,
+                  token,
+                  knownSourceLength: knownSourceLength,
+                );
+      if (cachedAudio != null) {
+        debugPrint('TrackCache hit ${activeFile.name}');
+      }
       debugPrint(
         'Infame _playSong loading ${source.runtimeType} '
         'id=$activeFileId name=${activeFile.name}',
@@ -7408,6 +7515,11 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
 
       _durationCacheTrackKey = _trackKey(activeFile);
       _cacheCurrentPlaybackDuration(_player.duration);
+
+      if (!isLocalTrack) {
+        unawaited(TrackAudioCache.instance
+            .prefetchNext(activeQueue, activeIndex, token));
+      }
 
       if (autoPlay) {
         if (triggerReason != null) {
@@ -7748,6 +7860,54 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
   // ── Search Tab ────────────────────────────────────────────────────────────
 
   Widget _buildNowPlayingTab() => _buildNowPlayingTabFromPart();
+
+  /// Opens the full player as a route instead of a bottom-bar tab, the way a
+  /// mini player normally behaves: tap the bar, the player slides up.
+  void _openNowPlayingPage() {
+    if (!_nowPlaying.hasCurrentTrack) return;
+
+    Navigator.of(context).push(
+      PageRouteBuilder<void>(
+        opaque: true,
+        transitionDuration: const Duration(milliseconds: 280),
+        reverseTransitionDuration: const Duration(milliseconds: 220),
+        pageBuilder: (context, animation, secondaryAnimation) => Scaffold(
+          backgroundColor: _isDarkMode ? _darkBg : _lightBg,
+          body: Stack(
+            children: [
+              Positioned.fill(child: _buildNowPlayingTab()),
+              Positioned(
+                top: MediaQuery.of(context).padding.top + 6,
+                left: 8,
+                child: IconButton(
+                  icon: Icon(
+                    Icons.keyboard_arrow_down_rounded,
+                    size: 30,
+                    color: _isDarkMode ? _textPri : _lightText,
+                  ),
+                  onPressed: () => Navigator.of(context).maybePop(),
+                ),
+              ),
+            ],
+          ),
+        ),
+        transitionsBuilder: (context, animation, secondaryAnimation, child) {
+          final reduceMotion =
+              MediaQuery.maybeOf(context)?.disableAnimations ?? false;
+          if (reduceMotion) return child;
+          final curved =
+              CurvedAnimation(parent: animation, curve: Curves.easeOutCubic);
+          return SlideTransition(
+            position: Tween<Offset>(
+              begin: const Offset(0, 0.06),
+              end: Offset.zero,
+            ).animate(curved),
+            child: FadeTransition(opacity: curved, child: child),
+          );
+        },
+      ),
+    );
+  }
 
   Widget _buildSearchTab() => _buildSearchTabFromPart();
 

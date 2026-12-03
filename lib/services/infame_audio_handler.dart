@@ -12,6 +12,7 @@ void _audioServiceVerboseLog(String message) {
 
 class InfameAudioHandler extends BaseAudioHandler with SeekHandler {
   AudioPlayer? _player;
+  String _lastEmittedStateKey = '';
   StreamSubscription<PlaybackEvent>? _playerEventSub;
   StreamSubscription<bool>? _playingSub;
   StreamSubscription<ProcessingState>? _processingStateSub;
@@ -84,7 +85,7 @@ class InfameAudioHandler extends BaseAudioHandler with SeekHandler {
     final audioProcessingState = isPlaying
         ? AudioProcessingState.ready
         : _mapProcessingState(processingState);
-    playbackState.add(
+    _emit(
       PlaybackState(
         controls: <MediaControl>[
           MediaControl.skipToPrevious,
@@ -119,7 +120,7 @@ class InfameAudioHandler extends BaseAudioHandler with SeekHandler {
     final processingState = playing
         ? AudioProcessingState.ready
         : _mapProcessingState(player.processingState);
-    playbackState.add(
+    _emit(
       PlaybackState(
         controls: <MediaControl>[
           MediaControl.skipToPrevious,
@@ -140,6 +141,20 @@ class InfameAudioHandler extends BaseAudioHandler with SeekHandler {
     _audioServiceVerboseLog(
       'AudioService state -> playing=$playing processing=${processingState.name}',
     );
+  }
+
+  /// Playback state used to be pushed on every player tick, which rewrote the
+  /// media notification continuously. Emit only when something meaningful
+  /// changes: playing flag, processing state, controls, and the position
+  /// rounded to whole seconds (audio_service interpolates the rest).
+  void _emit(PlaybackState state) {
+    final controlsKey =
+        state.controls.map((control) => control.action.name).join(',');
+    final key = '${state.playing}|${state.processingState.name}|$controlsKey|'
+        '${(state.updatePosition.inMilliseconds / 1000).round()}';
+    if (key == _lastEmittedStateKey) return;
+    _lastEmittedStateKey = key;
+    playbackState.add(state);
   }
 
   AudioProcessingState _mapProcessingState(ProcessingState state) {
@@ -180,7 +195,7 @@ class InfameAudioHandler extends BaseAudioHandler with SeekHandler {
     } catch (e) {
       debugPrint('AudioService player stop failed: $e');
     }
-    playbackState.add(
+    _emit(
       PlaybackState(
         controls: const [],
         androidCompactActionIndices: const [],

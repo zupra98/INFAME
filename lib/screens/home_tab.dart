@@ -120,7 +120,7 @@ extension BuildHomeTabExtension on _MainScreenState {
                     child: _HomeGreetingHeader(
                       greeting: _greeting(),
                       colors: colors,
-                      onSearch: () => _selectRootTab(2),
+                      onSearch: () => _selectRootTab(1),
                       onSources: _openSourceChoiceSheetFromPart,
                       onSettings: _openSettingsSheet,
                       isDarkMode: _isDarkMode,

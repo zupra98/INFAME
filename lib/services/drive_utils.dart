@@ -97,30 +97,41 @@ class DriveUtils {
         n.endsWith('.aif');
   }
 
+  static final RegExp _audioExtensionRe = RegExp(
+    r'\.(mp3|flac|wav|m4a|aac|ogg|wma|opus|alac|aiff|aif|mp4)$',
+    caseSensitive: false,
+  );
+
+  // A leading track number: "01 - ", "08 - ", "01.", "01 -", "(01) ", "01 ".
+  static final RegExp _leadingTrackNumberRe =
+      RegExp(r'^\s*\d{1,3}\s*(?:[-–—._)\]]\s*|\s+)');
+
+  // Only a hyphen/ndash/mdash surrounded by spaces separates artist from title.
+  // Splitting on any hyphen turned "AC-DC - Back In Black" into artist "AC".
+  static final RegExp _artistSeparatorRe = RegExp(r'\s+[-–—]\s+');
+
   static Map<String, String> getTrackMeta(drive.File f) {
     final cached = _metaStore.peekFresh(f) ?? _metaStore.peek(f);
     if (cached != null) return cached.toMap();
-    String title = f.name ?? 'Unknown';
-    title = title.replaceAll(
-      RegExp(
-        r'\.(mp3|flac|wav|m4a|aac|ogg|wma|opus|alac|aiff|aif)$',
-        caseSensitive: false,
-      ),
-      '',
-    );
 
-    String artist = 'Unknown Artist';
+    final rawName = (f.name ?? '').trim();
+    var title = rawName.replaceAll(_audioExtensionRe, '').trim();
+    title = title.replaceFirst(_leadingTrackNumberRe, '').trim();
 
-    title = title.replaceFirst(RegExp(r'^\s*\d+[\s\.\-_]*'), '').trim();
-
-    if (title.contains('-')) {
-      final parts = title.split('-');
-      artist = parts[0].trim();
-      title = parts.sublist(1).join('-').trim();
+    var artist = '';
+    final separator = _artistSeparatorRe.firstMatch(title);
+    if (separator != null) {
+      final left = title.substring(0, separator.start).trim();
+      var right = title.substring(separator.end).trim();
+      right = right.replaceFirst(_leadingTrackNumberRe, '').trim();
+      if (left.isNotEmpty && right.isNotEmpty) {
+        artist = left;
+        title = right;
+      }
     }
 
     return {
-      'title': title.isEmpty ? f.name ?? 'Unknown' : title,
+      'title': title.isEmpty ? rawName : title,
       'artist': artist.isEmpty ? 'Unknown Artist' : artist,
     };
   }

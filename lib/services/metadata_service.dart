@@ -3,9 +3,16 @@ part of '../main.dart';
 // ─── Embedded Metadata Cache + Fast Tag Reader ─────────────────────────────
 
 class TrackMetadataStore extends ChangeNotifier {
-  static const String _prefsKey = 'musix_track_metadata_cache_v2';
+  // v3: earlier versions persisted filename guesses as if they were real tags.
+  static const String _prefsKey = 'musix_track_metadata_cache_v3';
   final Map<String, TrackMetadata> _cache = {};
   bool _loaded = false;
+  Timer? _persistTimer;
+
+  // Entries that are a filename guess rather than a real tag. They stay in
+  // memory for the session but are never written to disk, otherwise the guess
+  // looks fresh forever and the real tag is never read again.
+  final Set<String> _memoryOnly = <String>{};
 
   int get count => _cache.length;
 
@@ -61,7 +68,24 @@ class TrackMetadataStore extends ChangeNotifier {
   Future<void> reload() async {
     _loaded = false;
     _cache.clear();
+    _memoryOnly.clear();
     await load();
+  }
+
+  /// Writes are debounced: persistNow() JSON-encodes the whole map, so doing it
+  /// per track made a scan O(n²) in encoded bytes.
+  void _schedulePersist() {
+    _persistTimer?.cancel();
+    _persistTimer = Timer(const Duration(seconds: 2), () {
+      _persistTimer = null;
+      unawaited(persistNow());
+    });
+  }
+
+  Future<void> flush() async {
+    _persistTimer?.cancel();
+    _persistTimer = null;
+    await persistNow();
   }
 
   Future<void> put(drive.File file, TrackMetadata metadata) async {
@@ -69,28 +93,53 @@ class TrackMetadataStore extends ChangeNotifier {
     if (id == null) return;
 
     _cache[id] = metadata;
+    _memoryOnly.remove(id);
     notifyListeners();
-    await persistNow();
+    _schedulePersist();
   }
 
   void putMemory(drive.File file, TrackMetadata metadata) {
     final id = DriveUtils.effectiveId(file);
     if (id == null) return;
     _cache[id] = metadata;
+    _memoryOnly.remove(id);
+  }
+
+  /// Memory-only entry for a filename guess. Never persisted.
+  void putMemoryGuess(drive.File file, TrackMetadata metadata) {
+    final id = DriveUtils.effectiveId(file);
+    if (id == null) return;
+    _cache[id] = metadata;
+    _memoryOnly.add(id);
   }
 
   Future<void> clear() async {
+    _persistTimer?.cancel();
+    _persistTimer = null;
     _cache.clear();
+    _memoryOnly.clear();
     notifyListeners();
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove(_prefsKey);
   }
 
+  @override
+  void dispose() {
+    _persistTimer?.cancel();
+    _persistTimer = null;
+    super.dispose();
+  }
+
   Future<void> persistNow() async {
+    // A pending debounce would only repeat this write.
+    _persistTimer?.cancel();
+    _persistTimer = null;
+
     final prefs = await SharedPreferences.getInstance();
     final payload = <String, dynamic>{};
 
     _cache.forEach((key, value) {
+      if (_memoryOnly.contains(key)) return;
       payload[key] = value.toJson();
     });
 
@@ -146,6 +195,7 @@ class FastTagReader {
   static const int firstChunk = 256 * 1024;
   static const int largerChunk = 512 * 1024;
   static const int maxTagChunk = 1024 * 1024;
+  static const int _headTagChunk = 2 * 1024 * 1024;
 
   static Future<TrackReadResult?> read({
     required drive.File file,
@@ -174,7 +224,46 @@ class FastTagReader {
       return _readM4a(id, token, size, readCover: readCover, client: client);
     }
 
-    return null;
+    // Other containers (wma/opus/aiff/…) used to fall straight through to a
+    // full-track download. Their tags nearly always sit in the head, so try
+    // that first; null keeps the slow path as a last resort.
+    return _readHeadTags(id, token, client: client);
+  }
+
+  /// Reads the first [_headTagChunk] bytes and lets audio_metadata_reader parse
+  /// them from a temp file. Returns null when nothing useful was found.
+  static Future<TrackReadResult?> _readHeadTags(
+    String fileId,
+    String token, {
+    http.Client? client,
+  }) async {
+    final bytes =
+        await _range(fileId, token, 0, _headTagChunk - 1, client: client);
+    if (bytes.isEmpty) return null;
+
+    File? tempFile;
+    try {
+      final dir = await getTemporaryDirectory();
+      tempFile = File(
+          '${dir.path}/musix_head_${fileId.hashCode}_${DateTime.now().microsecondsSinceEpoch}.tmp');
+      await tempFile.writeAsBytes(bytes, flush: true);
+
+      final metadata = readMetadata(tempFile, getImage: false);
+      final result = TrackReadResult(
+        title: metadata.title,
+        artist: metadata.artist,
+        album: metadata.album,
+        trackNumber: metadata.trackNumber,
+        discNumber: metadata.discNumber,
+      );
+      return result.hasUsefulText ? result : null;
+    } catch (_) {
+      return null;
+    } finally {
+      try {
+        await tempFile?.delete();
+      } catch (_) {}
+    }
   }
 
   static Future<Uint8List> _range(
