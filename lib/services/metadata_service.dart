@@ -1475,6 +1475,8 @@ class MetadataScanTaskHandler extends TaskHandler {
   int _lastPublishMs = 0;
   int _lastPublishedDone = 0;
   String _phase = 'Preparing';
+  /// Why the last scan failed, as one short line for the progress row.
+  String _errorText = '';
 
   // Last measured scan cost, published to the app so Settings can show it
   // without anyone having to read logcat.
@@ -1529,6 +1531,7 @@ class MetadataScanTaskHandler extends TaskHandler {
       'listingsFetched': _listingStore.misses,
       'collectMs': _collectMs,
       'coversFromText': _coversFromTextPass,
+      'error': _errorText,
     };
 
     _saveMetadataProgressSnapshot(payload);
@@ -1594,6 +1597,7 @@ class MetadataScanTaskHandler extends TaskHandler {
   }
 
   Future<void> _runScan() async {
+    _errorText = '';
     try {
       await _metaStore.load();
       await _listingStore.load();
@@ -1958,12 +1962,22 @@ class MetadataScanTaskHandler extends TaskHandler {
       _phase = _cancelled ? 'Cancelled' : 'Complete';
       _publish(running: false, force: true);
       await FlutterForegroundTask.stopService();
-    } catch (_) {
+    } catch (error, stackTrace) {
+      // Report why, not just that: otherwise a failed rescan and a slow
+      // one look the same. The row gets the reason, the log the stack.
+      _errorText = _describeScanFailure(error);
       _phase = 'Failed';
-      _failed++;
+      debugPrint('MetadataScan failed error=$error\n$stackTrace');
       _publish(running: false, force: true);
       await FlutterForegroundTask.stopService();
     }
+  }
+
+  /// One readable line for the progress row; the log keeps the full error.
+  static String _describeScanFailure(Object error) {
+    final text = error.toString().replaceAll(RegExp(r'\s+'), ' ').trim();
+    if (text.isEmpty) return 'Unknown error';
+    return text.length <= 120 ? text : '${text.substring(0, 117)}...';
   }
 
   static const String _driveChangesTokenKey = 'musix_drive_changes_token';

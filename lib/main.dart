@@ -547,6 +547,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
   static const Duration _metadataProgressUiThrottle =
       Duration(milliseconds: 120);
   String _metadataPhase = 'Idle';
+  String _metadataError = '';
 
   void _updateMetadataProgressUi({bool force = false}) {
     if (!mounted) return;
@@ -3460,6 +3461,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
         (data['listingsFetched'] as num?)?.toInt() ?? _metadataListingsFetched;
     final nextCollectMs =
         (data['collectMs'] as num?)?.toInt() ?? _metadataCollectMs;
+    final nextError = (data['error'] ?? _metadataError).toString();
 
     final changed = _loadingMetadata != running ||
         _metadataDone != nextDone ||
@@ -3472,7 +3474,8 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
         _metadataCoverMs != nextCoverMs ||
         _metadataListingsCached != nextListingsCached ||
         _metadataListingsFetched != nextListingsFetched ||
-        _metadataCollectMs != nextCollectMs;
+        _metadataCollectMs != nextCollectMs ||
+        _metadataError != nextError;
 
     if (!changed) return;
 
@@ -3489,6 +3492,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
       _metadataListingsCached = nextListingsCached;
       _metadataListingsFetched = nextListingsFetched;
       _metadataCollectMs = nextCollectMs;
+      _metadataError = nextError;
     });
     _settingsSheetSetState?.call(() {});
 
@@ -3584,6 +3588,11 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
 
   String _metadataStatusLabel({bool includeTapToCancel = false}) {
     if (!_loadingMetadata) {
+      if (_metadataPhase == 'Failed') {
+        return _metadataError.isEmpty
+            ? 'Last scan failed'
+            : 'Last scan failed • $_metadataError';
+      }
       if (_metadataPhase == 'Complete' && _metadataTotal > 0) {
         return 'Last scan complete • $_metadataTotal tracks';
       }

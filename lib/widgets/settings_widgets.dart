@@ -179,9 +179,12 @@ extension _SettingsWidgetsExtension on _MainScreenState {
                                       Text(
                                         _metadataStatusLabel(),
                                         style: GoogleFonts.inter(
-                                          color: _isDarkMode
-                                              ? _textPri
-                                              : _lightText,
+                                          color:
+                                              _metadataPhase == 'Failed'
+                                                  ? Colors.redAccent
+                                                  : _isDarkMode
+                                                      ? _textPri
+                                                      : _lightText,
                                           fontSize: 13,
                                           fontWeight: FontWeight.w800,
                                           height: 1.35,
