@@ -52,8 +52,8 @@ extension _SettingsWidgetsExtension on _MainScreenState {
                   border: Border(
                     top: BorderSide(
                       color: _isDarkMode
-                          ? Colors.white.withOpacity(0.12)
-                          : Colors.black.withOpacity(0.08),
+                          ? _appAccent.withOpacity(0.26)
+                          : _appAccent.withOpacity(0.14),
                     ),
                   ),
                   gradient: LinearGradient(
@@ -578,11 +578,11 @@ class _SettingsGroupState extends State<_SettingsGroup> {
         radius: 24,
         padding: const EdgeInsets.all(14),
         customColor: widget.isDarkMode
-            ? Colors.white.withOpacity(0.06)
-            : _lightGlassBase.withOpacity(0.78),
+            ? widget.accent.withOpacity(0.10)
+            : _lightGlassBase.withOpacity(0.86),
         customBorder: widget.isDarkMode
-            ? widget.accent.withOpacity(0.20)
-            : Colors.black.withOpacity(0.08),
+            ? widget.accent.withOpacity(0.30)
+            : widget.accent.withOpacity(0.16),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [

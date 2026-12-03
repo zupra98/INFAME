@@ -1350,18 +1350,44 @@ class MetadataScanTaskHandler extends TaskHandler {
       final Map<String, Map<String, String>> trackAlbums = {};
       final Map<String, List<drive.File>> albumTracks = {};
 
-      for (final album in albums) {
-        if (_cancelled) break;
-        final tracks = await _fetchTracksForAlbumRecordBackground(api, album);
-        albumTracks[_albumCacheKey(album, source: 'metadata_album_tracks')] =
-            tracks;
+      var albumsSkipped = 0;
+      var albumsCollected = 0;
+      final collectionController = _ScanConcurrencyController(
+        initialConcurrency: 6,
+        maxConcurrency: 10,
+      );
+      await _runWithConcurrency<Map<String, String>>(
+        albums,
+        collectionController,
+        (album, albumIndex) async {
+          if (_cancelled) return;
 
-        for (final track in tracks) {
-          final id = DriveUtils.effectiveId(track);
-          if (id == null) continue;
-          uniqueTracks[id] = track;
-          trackAlbums[id] = album;
-        }
+          var tracks = <drive.File>[];
+          try {
+            tracks = await _fetchTracksForAlbumRecordBackground(api, album);
+          } catch (error) {
+            albumsSkipped++;
+            debugPrint(
+                'MetadataScan skip album name=${album['name']} error=$error');
+          }
+          albumTracks[_albumCacheKey(album, source: 'metadata_album_tracks')] =
+              tracks;
+
+          for (final track in tracks) {
+            final id = DriveUtils.effectiveId(track);
+            if (id == null) continue;
+            uniqueTracks[id] = track;
+            trackAlbums[id] = album;
+          }
+
+          albumsCollected++;
+          _phase = 'Collecting tracks $albumsCollected/${albums.length}';
+          _publish(throttleMs: 900);
+        },
+      );
+
+      if (albumsSkipped > 0) {
+        debugPrint('MetadataScan skipped albums=$albumsSkipped of ${albums.length}');
       }
 
       final missing = uniqueTracks.values
@@ -1378,8 +1404,8 @@ class MetadataScanTaskHandler extends TaskHandler {
         _publish(force: true, throttleMs: 900);
         final textScanStart = DateTime.now();
         final controller = _ScanConcurrencyController(
-          initialConcurrency: 8,
-          maxConcurrency: 12,
+          initialConcurrency: 10,
+          maxConcurrency: 16,
         );
         final textClient = http.Client();
         try {
@@ -1479,8 +1505,8 @@ class MetadataScanTaskHandler extends TaskHandler {
       final coverStart = DateTime.now();
 
       final controller = _ScanConcurrencyController(
-        initialConcurrency: 2,
-        maxConcurrency: 3,
+        initialConcurrency: 4,
+        maxConcurrency: 8,
       );
       var found = 0;
       var coverMissing = 0;
@@ -1774,7 +1800,17 @@ class MetadataScanTaskHandler extends TaskHandler {
       return cachedCover;
     }
 
-    for (final track in tracks.take(3)) {
+    // Cover art is normally identical across an album, so probing the
+    // smallest files first downloads the same artwork for a fraction of the
+    // bytes.
+    final candidates = List<drive.File>.from(tracks)
+      ..sort((a, b) {
+        final aSize = int.tryParse((a.size ?? '').trim()) ?? 1 << 62;
+        final bSize = int.tryParse((b.size ?? '').trim()) ?? 1 << 62;
+        return aSize.compareTo(bSize);
+      });
+
+    for (final track in candidates.take(3)) {
       debugPrint(
         'CoverScan probe album=$albumKey track=${track.name ?? 'unknown'}',
       );

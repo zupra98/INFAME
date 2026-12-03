@@ -590,7 +590,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
   bool _syncingForegroundMetadataResults = false;
   bool _showBackgroundGlow = true;
   String _glassMode = _glassModeBalanced;
-  String _accentMode = _accentModeChampagne;
+  String _accentMode = _accentModePink;
   Map<String, String>? _lastPlayed;
   final Map<String, List<Color>> _albumColorCache = {};
   final Map<String, List<drive.File>> _albumTracksCache = {};
@@ -1150,10 +1150,10 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
         glassModeNotifier.value = _glassMode;
 
         final savedAccentMode =
-            (data['accentMode'] ?? _accentModeChampagne).toString();
+            (data['accentMode'] ?? _accentModePink).toString();
         _accentMode = _isValidAccentMode(savedAccentMode)
             ? savedAccentMode
-            : _accentModeChampagne;
+            : _accentModePink;
 
         final savedLibraryViewMode =
             (data['libraryViewMode'] ?? 'albums').toString();
@@ -7864,13 +7864,13 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
   /// Opens the full player as a route instead of a bottom-bar tab, the way a
   /// mini player normally behaves: tap the bar, the player slides up.
   void _openNowPlayingPage() {
-    if (!_nowPlaying.hasCurrentTrack) return;
+    if (_nowPlaying.currentTrack == null) return;
 
     Navigator.of(context).push(
       PageRouteBuilder<void>(
         opaque: true,
-        transitionDuration: const Duration(milliseconds: 280),
-        reverseTransitionDuration: const Duration(milliseconds: 220),
+        transitionDuration: Duration.zero,
+        reverseTransitionDuration: Duration.zero,
         pageBuilder: (context, animation, secondaryAnimation) => Scaffold(
           backgroundColor: _isDarkMode ? _darkBg : _lightBg,
           body: Stack(
@@ -7891,20 +7891,6 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
             ],
           ),
         ),
-        transitionsBuilder: (context, animation, secondaryAnimation, child) {
-          final reduceMotion =
-              MediaQuery.maybeOf(context)?.disableAnimations ?? false;
-          if (reduceMotion) return child;
-          final curved =
-              CurvedAnimation(parent: animation, curve: Curves.easeOutCubic);
-          return SlideTransition(
-            position: Tween<Offset>(
-              begin: const Offset(0, 0.06),
-              end: Offset.zero,
-            ).animate(curved),
-            child: FadeTransition(opacity: curved, child: child),
-          );
-        },
       ),
     );
   }
