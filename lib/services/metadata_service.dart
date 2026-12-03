@@ -371,6 +371,36 @@ String _resolvedAlbumCoverBackground(
   return '';
 }
 
+/// How many of an album's smallest files may be tried before giving up on
+/// capturing a cover during the text pass.
+const int _coverProbeCandidates = 3;
+
+/// Picks the track in each cover target that will hand back its embedded art
+/// during the text pass. At most one track per album, smallest file first, and
+/// only files whose tags are not cached yet: a cached file is never read again,
+/// so it cannot return art either and the next candidate is used instead.
+Map<String, Map<String, String>> selectCoverProbeTracks({
+  required List<Map<String, String>> albums,
+  required List<drive.File> Function(Map<String, String> album) tracksOf,
+  required bool Function(drive.File track) isTagCached,
+}) {
+  final probes = <String, Map<String, String>>{};
+  for (final album in albums) {
+    final candidates = List<drive.File>.from(tracksOf(album))
+      ..sort((a, b) => (int.tryParse(a.size ?? '') ?? (1 << 62))
+          .compareTo(int.tryParse(b.size ?? '') ?? (1 << 62)));
+
+    for (final track in candidates.take(_coverProbeCandidates)) {
+      final trackId = DriveUtils.effectiveId(track);
+      if (trackId == null) continue;
+      if (isTagCached(track)) continue;
+      probes[trackId] = album;
+      break;
+    }
+  }
+  return probes;
+}
+
 class FastTagReader {
   static const int firstChunk = 256 * 1024;
   static const int largerChunk = 512 * 1024;
@@ -446,6 +476,40 @@ class FastTagReader {
     }
   }
 
+  static final Map<String, MapEntry<String, DateTime>> _resolvedMediaUrls = {};
+  static const Duration _mediaUrlTtl = Duration(minutes: 20);
+
+  static Uri? _cachedMediaUrl(String fileId) {
+    final entry = _resolvedMediaUrls[fileId];
+    if (entry == null) return null;
+    if (DateTime.now().difference(entry.value) > _mediaUrlTtl) {
+      _resolvedMediaUrls.remove(fileId);
+      return null;
+    }
+    return Uri.tryParse(entry.key);
+  }
+
+  static Future<Uint8List?> _rangeViaUrl(
+    http.Client client,
+    Uri uri,
+    int start,
+    int end,
+  ) async {
+    try {
+      final request = http.Request('GET', uri)
+        ..headers['Range'] = 'bytes=$start-$end'
+        ..followRedirects = false;
+      final response = await client.send(request);
+      if (response.statusCode != 200 && response.statusCode != 206) {
+        return null;
+      }
+      final bytes = await response.stream.toBytes();
+      return Uint8List.fromList(bytes);
+    } catch (_) {
+      return null;
+    }
+  }
+
   static Future<Uint8List> _range(
     String fileId,
     String token,
@@ -456,6 +520,16 @@ class FastTagReader {
     final ownedClient = client ?? http.Client();
     final shouldClose = client == null;
     try {
+      // Drive answers alt=media with a redirect to a short-lived signed URL.
+      // Reusing that URL for later ranges of the same file halves the round
+      // trips, which is what the tag phase is actually limited by.
+      final cachedUrl = _cachedMediaUrl(fileId);
+      if (cachedUrl != null) {
+        final direct = await _rangeViaUrl(ownedClient, cachedUrl, start, end);
+        if (direct != null) return direct;
+        _resolvedMediaUrls.remove(fileId);
+      }
+
       final uri = Uri.parse(
           'https://www.googleapis.com/drive/v3/files/$fileId?alt=media');
       final request = http.Request('GET', uri)
@@ -471,6 +545,8 @@ class FastTagReader {
 
       if (response.isRedirect && response.headers.containsKey('location')) {
         final redirectUri = Uri.parse(response.headers['location']!);
+        _resolvedMediaUrls[fileId] =
+            MapEntry(redirectUri.toString(), DateTime.now());
         final secondRequest = http.Request('GET', redirectUri)
           ..headers['Range'] = 'bytes=$start-$end';
         finalResponse = await ownedClient.send(secondRequest);
@@ -788,15 +864,22 @@ class FastTagReader {
     bool readCover = true,
     http.Client? client,
   }) async {
-    final header = await _range(fileId, token, 0, 9, client: client);
-    if (header.length < 10 || _ascii(header, 0, 3) != 'ID3') return null;
+    // One small head read covers the ID3 header and, for most files, the whole
+    // tag, so the old 10-byte probe followed by a second read is gone. The
+    // window stays small on purpose: pulling a fixed 256 KB for every file
+    // would move ~400 MB across a 1580-track library.
+    const headProbe = 8 * 1024;
+    var bytes = await _range(fileId, token, 0, headProbe - 1, client: client);
+    if (bytes.length < 10 || _ascii(bytes, 0, 3) != 'ID3') return null;
 
-    final version = header[3];
-    final tagSize = _synchsafe(header, 6) + 10;
+    final version = bytes[3];
+    final tagSize = _synchsafe(bytes, 6) + 10;
     if (tagSize <= 10) return null;
 
     final fetchSize = math.min(tagSize, maxTagChunk);
-    final bytes = await _range(fileId, token, 0, fetchSize - 1, client: client);
+    if (tagSize > bytes.length) {
+      bytes = await _range(fileId, token, 0, fetchSize - 1, client: client);
+    }
     if (bytes.length < 20) return null;
 
     String? title;
@@ -1393,6 +1476,13 @@ class MetadataScanTaskHandler extends TaskHandler {
   int _lastPublishedDone = 0;
   String _phase = 'Preparing';
 
+  // Last measured scan cost, published to the app so Settings can show it
+  // without anyone having to read logcat.
+  String _rateText = '';
+  int _avgCoverMs = 0;
+  int _collectMs = 0;
+  int _coversFromTextPass = 0;
+
   void _publish(
       {bool running = true, bool force = false, int throttleMs = 450}) {
     final nowMs = DateTime.now().millisecondsSinceEpoch;
@@ -1433,6 +1523,12 @@ class MetadataScanTaskHandler extends TaskHandler {
       'phase': _phase,
       'running': running,
       'updatedAt': nowMs,
+      'rate': _rateText,
+      'coverMs': _avgCoverMs,
+      'listingsCached': _listingStore.hits,
+      'listingsFetched': _listingStore.misses,
+      'collectMs': _collectMs,
+      'coversFromText': _coversFromTextPass,
     };
 
     _saveMetadataProgressSnapshot(payload);
@@ -1541,6 +1637,7 @@ class MetadataScanTaskHandler extends TaskHandler {
 
       var albumsSkipped = 0;
       var albumsCollected = 0;
+      final prunedAlbums = <Map<String, String>>[];
       // Collection is now a single tiny `files.get` per album when the listing
       // cache hits, so it is latency-bound rather than bandwidth-bound: more
       // albums in flight is what makes a rescan quick.
@@ -1579,6 +1676,17 @@ class MetadataScanTaskHandler extends TaskHandler {
               _listingStore.store(albumKey, stamp, tracks);
             } catch (error) {
               albumsSkipped++;
+              // A folder that no longer exists means the album is dead, not
+              // that the network failed, so drop it instead of carrying it
+              // through every future scan.
+              final message = error.toString();
+              if (message.contains('File not found') ||
+                  message.contains('status: 404')) {
+                prunedAlbums.add(album);
+                debugPrint(
+                  'MetadataScan pruned album=${album['name']} reason=not_found',
+                );
+              }
               debugPrint(
                   'MetadataScan skip album name=${album['name']} error=$error');
             }
@@ -1598,11 +1706,21 @@ class MetadataScanTaskHandler extends TaskHandler {
         },
       );
 
+      if (prunedAlbums.isNotEmpty) {
+        albums.removeWhere(
+          (album) => prunedAlbums.any((pruned) => identical(pruned, album)),
+        );
+        debugPrint(
+          'MetadataScan pruned albums=${prunedAlbums.length} remaining=${albums.length}',
+        );
+      }
+
       if (albumsSkipped > 0) {
         debugPrint('MetadataScan skipped albums=$albumsSkipped of ${albums.length}');
       }
       final collectMs = math.max(
           1, DateTime.now().difference(collectStart).inMilliseconds);
+      _collectMs = collectMs;
       debugPrint(
         'MetadataScan listings cached=${_listingStore.hits} fetched=${_listingStore.misses} albums=${albums.length} elapsedMs=$collectMs',
       );
@@ -1611,6 +1729,55 @@ class MetadataScanTaskHandler extends TaskHandler {
           .where((track) => _metaStore.peekFresh(track) == null)
           .toList()
         ..sort((a, b) => (a.name ?? '').compareTo(b.name ?? ''));
+
+      // Cover targets are decided before the text pass so that the smallest
+      // track of each album can hand back its embedded art from the same read
+      // that parses its tags. The cover phase then finds it already saved
+      // instead of downloading the same bytes a second time.
+      final coverTargets = <Map<String, String>>[];
+      var skipped = 0;
+      for (final album in albums) {
+        if (_cancelled) break;
+
+        final albumId = _albumCacheKey(album, source: 'cover_scan_album_id');
+        final tracks = albumTracks[albumId] ?? <drive.File>[];
+        final resolvedCover = _resolvedAlbumCoverBackground(album, tracks);
+        final currentCover = (album['cover'] ?? '').trim();
+        if (resolvedCover.isNotEmpty) {
+          skipped++;
+          continue;
+        }
+
+        if (!_isAlbumCoverScanStale(album)) {
+          skipped++;
+          continue;
+        }
+
+        if (tracks.isEmpty) {
+          album[_embeddedCoverScanFingerprintKey] =
+              _albumCoverScanFingerprint(album);
+          skipped++;
+          continue;
+        }
+
+        if (currentCover.isNotEmpty && resolvedCover.isEmpty) {
+          debugPrint(
+            'CoverScan key mismatch suspected oldKey=${album['id'] ?? ''} normalizedKey=${_albumCoverScanKey(album)}',
+          );
+        }
+
+        coverTargets.add(album);
+      }
+
+      final coverProbeByTrack = selectCoverProbeTracks(
+        albums: coverTargets,
+        tracksOf: (album) => albumTracks[
+                _albumCacheKey(album, source: 'metadata_album_tracks')] ??
+            const <drive.File>[],
+        isTagCached: (track) => _metaStore.peekFresh(track) != null,
+      );
+
+      var coversFromTextPass = 0;
 
       _total = missing.length;
       _done = 0;
@@ -1631,11 +1798,43 @@ class MetadataScanTaskHandler extends TaskHandler {
             controller,
             (track, index) async {
               if (_cancelled) return;
+              final trackId = DriveUtils.effectiveId(track);
+              final coverAlbum =
+                  trackId == null ? null : coverProbeByTrack[trackId];
+              Uint8List? capturedCover;
               final ok = await _loadFastTextMetadataBackground(
                 track,
                 token,
                 client: textClient,
+                readCover: coverAlbum != null,
+                onCover: coverAlbum == null
+                    ? null
+                    : (bytes) => capturedCover = bytes,
               );
+              if (coverAlbum != null &&
+                  capturedCover != null &&
+                  capturedCover!.isNotEmpty) {
+                final coverPath =
+                    await _saveEmbeddedCoverBackground(track, capturedCover!);
+                if (coverPath != null && coverPath.isNotEmpty) {
+                  coverAlbum['cover'] = coverPath;
+                  final albumTracksList = albumTracks[
+                      _albumCacheKey(coverAlbum,
+                          source: 'metadata_album_tracks')];
+                  if (albumTracksList != null) {
+                    _applyAlbumCoverPathToTrackCacheBackground(
+                        albumTracksList, coverPath);
+                  }
+                  _sendAlbumCoverFoundBackground(
+                    _albumCacheKey(coverAlbum, source: 'cover_scan_album_id'),
+                    coverPath,
+                  );
+                  coversFromTextPass++;
+                  debugPrint(
+                    'CoverScan found during text scan albumKey=${_albumCoverScanKey(coverAlbum)} bytes=${capturedCover!.length}',
+                  );
+                }
+              }
               if (ok) {
                 _fast++;
               } else {
@@ -1656,58 +1855,16 @@ class MetadataScanTaskHandler extends TaskHandler {
         final textElapsedMs = math.max(
             1, DateTime.now().difference(textScanStart).inMilliseconds);
         final textRate = (_done * 60000 / textElapsedMs).toStringAsFixed(1);
+        _rateText = textRate;
+        _coversFromTextPass = coversFromTextPass;
         debugPrint(
-          'MetadataScan perf text completed=$_done/${missing.length} rate=$textRate tracks/min errors=$_failed',
+          'MetadataScan perf text completed=$_done/${missing.length} rate=$textRate tracks/min errors=$_failed covers=$coversFromTextPass',
         );
       }
 
       // Even when all text metadata is already fresh, covers may still be
       // missing. Do not skip this phase just because there are no tracks in
       // the text-metadata queue.
-      final coverTargets = <Map<String, String>>[];
-      var skipped = 0;
-      for (final album in albums) {
-        if (_cancelled) break;
-
-        final albumId = _albumCacheKey(album, source: 'cover_scan_album_id');
-        final tracks = albumTracks[albumId] ?? <drive.File>[];
-        final resolvedCover = _resolvedAlbumCoverBackground(album, tracks);
-        final currentCover = (album['cover'] ?? '').trim();
-        if (resolvedCover.isNotEmpty) {
-          skipped++;
-          debugPrint(
-            'CoverScan skip cached albumKey=${_albumCoverScanKey(album)} reason=existing_cover',
-          );
-          continue;
-        }
-
-        if (!_isAlbumCoverScanStale(album)) {
-          skipped++;
-          debugPrint(
-            'CoverScan skip cached albumKey=${_albumCoverScanKey(album)} reason=already_checked',
-          );
-          continue;
-        }
-
-        if (tracks.isEmpty) {
-          album[_embeddedCoverScanFingerprintKey] =
-              _albumCoverScanFingerprint(album);
-          skipped++;
-          debugPrint(
-            'CoverScan skip cached albumKey=${_albumCoverScanKey(album)} reason=no_tracks',
-          );
-          continue;
-        }
-
-        if (currentCover.isNotEmpty && resolvedCover.isEmpty) {
-          debugPrint(
-            'CoverScan key mismatch suspected oldKey=${album['id'] ?? ''} normalizedKey=${_albumCoverScanKey(album)}',
-          );
-        }
-
-        coverTargets.add(album);
-      }
-
       debugPrint(
         'CoverScan started albumsMissingCover=${coverTargets.length}',
       );
@@ -1782,6 +1939,7 @@ class MetadataScanTaskHandler extends TaskHandler {
       final avgCoverMs = coverTargets.isEmpty
           ? 0
           : (coverElapsedMs / coverTargets.length).round();
+      _avgCoverMs = avgCoverMs;
       debugPrint(
         'ArtworkHydration perf albumsDone=${coverTargets.length} coversFound=$found avgCoverMs=$avgCoverMs skippedCached=$skipped noCover=$coverMissing',
       );
@@ -1970,13 +2128,15 @@ class MetadataScanTaskHandler extends TaskHandler {
     drive.File file,
     String token, {
     http.Client? client,
+    bool readCover = false,
+    void Function(Uint8List bytes)? onCover,
   }) async {
     try {
       final fallback = DriveUtils.getTrackMeta(file);
       final fastResult = await FastTagReader.read(
         file: file,
         token: token,
-        readCover: false,
+        readCover: readCover,
         client: client,
       );
 
@@ -1984,6 +2144,11 @@ class MetadataScanTaskHandler extends TaskHandler {
       final durationMs = _validDurationMsFromBackgroundValue(
         fastResult?.duration?.inMilliseconds,
       );
+
+      final coverBytes = fastResult?.coverBytes;
+      if (readCover && coverBytes != null && coverBytes.isNotEmpty) {
+        onCover?.call(coverBytes);
+      }
 
       _metaStore.putMemory(
         file,

@@ -27,6 +27,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:musix/models/track_metadata.dart';
 import 'state/now_playing.dart';
+import 'services/drive_crawler.dart';
 import 'services/google_auth_client.dart';
 import 'services/drive_audio_source.dart';
 import 'services/infame_audio_handler.dart';
@@ -535,6 +536,11 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
   int _metadataTotal = 0;
   int _metadataFast = 0;
   int _metadataDeep = 0;
+  String _metadataRate = '';
+  int _metadataCoverMs = 0;
+  int _metadataListingsCached = 0;
+  int _metadataListingsFetched = 0;
+  int _metadataCollectMs = 0;
   int _metadataFailed = 0;
   DateTime _lastMetadataProgressUiUpdate =
       DateTime.fromMillisecondsSinceEpoch(0);
@@ -3446,6 +3452,14 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     final nextDeep = (data['deep'] as num?)?.toInt() ?? _metadataDeep;
     final nextFailed = (data['failed'] as num?)?.toInt() ?? _metadataFailed;
     final nextPhase = (data['phase'] ?? _metadataPhase).toString();
+    final nextRate = (data['rate'] ?? _metadataRate).toString();
+    final nextCoverMs = (data['coverMs'] as num?)?.toInt() ?? _metadataCoverMs;
+    final nextListingsCached =
+        (data['listingsCached'] as num?)?.toInt() ?? _metadataListingsCached;
+    final nextListingsFetched =
+        (data['listingsFetched'] as num?)?.toInt() ?? _metadataListingsFetched;
+    final nextCollectMs =
+        (data['collectMs'] as num?)?.toInt() ?? _metadataCollectMs;
 
     final changed = _loadingMetadata != running ||
         _metadataDone != nextDone ||
@@ -3453,7 +3467,12 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
         _metadataFast != nextFast ||
         _metadataDeep != nextDeep ||
         _metadataFailed != nextFailed ||
-        _metadataPhase != nextPhase;
+        _metadataPhase != nextPhase ||
+        _metadataRate != nextRate ||
+        _metadataCoverMs != nextCoverMs ||
+        _metadataListingsCached != nextListingsCached ||
+        _metadataListingsFetched != nextListingsFetched ||
+        _metadataCollectMs != nextCollectMs;
 
     if (!changed) return;
 
@@ -3465,6 +3484,11 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
       _metadataDeep = nextDeep;
       _metadataFailed = nextFailed;
       _metadataPhase = nextPhase;
+      _metadataRate = nextRate;
+      _metadataCoverMs = nextCoverMs;
+      _metadataListingsCached = nextListingsCached;
+      _metadataListingsFetched = nextListingsFetched;
+      _metadataCollectMs = nextCollectMs;
     });
     _settingsSheetSetState?.call(() {});
 
@@ -3795,6 +3819,11 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
       _metadataDeep = 0;
       _metadataFailed = 0;
       _metadataPhase = 'Starting';
+      _metadataRate = '';
+      _metadataCoverMs = 0;
+      _metadataListingsCached = 0;
+      _metadataListingsFetched = 0;
+      _metadataCollectMs = 0;
       _finalMetadataRefreshDone = false;
     });
     _settingsSheetSetState?.call(() {});
@@ -6247,6 +6276,19 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
 
       final discovered = discoveredMap.values.toList();
 
+      // Parallel workers discover sibling disc folders in completion order, so
+      // the joined folder ids are sorted to keep the album cache key stable.
+      for (final album in discovered) {
+        final ids = (album['id'] ?? '')
+            .split(',')
+            .map((id) => id.trim())
+            .where((id) => id.isNotEmpty)
+            .toSet()
+            .toList()
+          ..sort();
+        if (ids.isNotEmpty) album['id'] = ids.join(',');
+      }
+
       if (!mounted) return;
 
       if (discovered.isEmpty) {
@@ -6328,7 +6370,36 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     }
   }
 
+  static const int _crawlWorkers = 6;
+
+  /// Crawls [folderName] with a small pool of workers instead of recursing one
+  /// folder at a time. The old `await`-inside-a-loop recursion paid every
+  /// folder's round trip in sequence, which is why "Rescan library" felt slow.
+  /// The pool lives in [crawlFolderTree] so its fan-out can be exercised
+  /// without Drive.
   Future<void> _crawlDirectory(
+    drive.DriveApi api,
+    String folderId,
+    String folderName,
+    Map<String, Map<String, String>> discovered,
+  ) async {
+    final startedAt = DateTime.now();
+    final foldersVisited = await crawlFolderTree(
+      (id, name) => _crawlFolderInto(api, id, name, discovered),
+      roots: [
+        [folderId, folderName]
+      ],
+      workers: _crawlWorkers,
+      onError: (id, error) =>
+          debugPrint('[DriveScan] crawl skip folder=$id error=$error'),
+    );
+
+    debugPrint(
+      '[DriveScan] crawl completed folders=$foldersVisited elapsedMs=${DateTime.now().difference(startedAt).inMilliseconds}',
+    );
+  }
+
+  Future<List<List<String>>> _crawlFolderInto(
     drive.DriveApi api,
     String folderId,
     String folderName,
@@ -6404,12 +6475,14 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
       }
     }
 
+    final children = <List<String>>[];
     for (final sub in subFolders) {
       final subId = DriveUtils.effectiveId(sub);
       if (subId != null) {
-        await _crawlDirectory(api, subId, sub.name ?? 'Unknown', discovered);
+        children.add([subId, sub.name ?? 'Unknown']);
       }
     }
+    return children;
   }
 
   Future<void> _extractAlbumColors(

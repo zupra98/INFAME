@@ -218,6 +218,34 @@ extension _SettingsWidgetsExtension on _MainScreenState {
                                               isDarkMode: _isDarkMode),
                                         ],
                                       ),
+                                      if (_metadataRate.isNotEmpty ||
+                                          _metadataCollectMs > 0)
+                                        Padding(
+                                          padding:
+                                              const EdgeInsets.only(top: 8),
+                                          child: Text(
+                                            [
+                                              if (_metadataRate.isNotEmpty)
+                                                '$_metadataRate tracks/min',
+                                              if (_metadataCoverMs > 0)
+                                                'covers $_metadataCoverMs ms/album',
+                                              if (_metadataListingsCached > 0 ||
+                                                  _metadataListingsFetched > 0)
+                                                '$_metadataListingsCached cached / $_metadataListingsFetched fetched',
+                                              if (_metadataCollectMs > 0)
+                                                'collect $_metadataCollectMs ms',
+                                            ].join(' • '),
+                                            style: GoogleFonts.inter(
+                                              color: _isDarkMode
+                                                  ? _textSub
+                                                  : _lightText.withValues(
+                                                      alpha: 0.75),
+                                              fontSize: 11,
+                                              fontWeight: FontWeight.w700,
+                                              height: 1.4,
+                                            ),
+                                          ),
+                                        ),
                                     ],
                                   ),
                                 ),
