@@ -3427,6 +3427,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
           if (!serviceRunning && updatedAt > 0 && ageMs > 8000) {
             normalized['running'] = false;
             normalized['phase'] = 'Stopped';
+            normalized['error'] = 'the service was killed mid-scan';
             normalized['updatedAt'] = DateTime.now().millisecondsSinceEpoch;
             _saveMetadataProgressSnapshot(normalized);
           }
@@ -3586,12 +3587,20 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     _applyMetadataProgressData(data);
   }
 
+  /// A scan that finished without finishing: failed, or stopped by
+  /// Android (foreground-service limit, or killed outright).
+  bool get _metadataEndedBadly =>
+      _metadataPhase == 'Failed' || _metadataPhase.startsWith('Stopped');
+
   String _metadataStatusLabel({bool includeTapToCancel = false}) {
     if (!_loadingMetadata) {
-      if (_metadataPhase == 'Failed') {
-        return _metadataError.isEmpty
-            ? 'Last scan failed'
-            : 'Last scan failed • $_metadataError';
+      if (_metadataEndedBadly) {
+        return <String>[
+          _metadataPhase == 'Failed'
+              ? 'Last scan failed'
+              : 'Last scan stopped by Android',
+          if (_metadataError.isNotEmpty) _metadataError,
+        ].join(' • ');
       }
       if (_metadataPhase == 'Complete' && _metadataTotal > 0) {
         return 'Last scan complete • $_metadataTotal tracks';

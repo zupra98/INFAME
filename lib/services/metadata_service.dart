@@ -1565,6 +1565,13 @@ class MetadataScanTaskHandler extends TaskHandler {
 
   @override
   Future<void> onDestroy(DateTime timestamp, bool isTimeout) async {
+    if (isTimeout) {
+      // Android ends the service when its limit runs out; without a reason
+      // the row falls back to "idle" and the scan looks like it never ran.
+      _errorText = 'the time limit for background work ran out';
+      _phase = 'Stopped by Android timeout';
+    }
+
     final payload = {
       'type': 'metadata_progress',
       'done': _done,
@@ -1572,7 +1579,8 @@ class MetadataScanTaskHandler extends TaskHandler {
       'fast': _fast,
       'deep': _deep,
       'failed': _failed,
-      'phase': isTimeout ? 'Stopped by Android timeout' : _phase,
+      'phase': _phase,
+      'error': _errorText,
       'running': false,
       'updatedAt': DateTime.now().millisecondsSinceEpoch,
     };
