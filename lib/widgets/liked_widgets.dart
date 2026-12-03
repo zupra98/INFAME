@@ -5,7 +5,7 @@ extension _LikedWidgetsExtension on _MainScreenState {
       List<Color> colors, String query, Color bgColor) {
     return _buildSongsView(colors, query, bgColor,
         likedOnly: true,
-        title: 'Liked',
+        title: 'Liked songs',
         subtitle: 'Songs you have liked.',
         scrollKey: 'library_liked_scroll');
   }

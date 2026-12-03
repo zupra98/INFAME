@@ -1478,6 +1478,14 @@ class MetadataScanTaskHandler extends TaskHandler {
   /// Why the last scan failed, as one short line for the progress row.
   String _errorText = '';
 
+  /// How long one run may work before stopping itself. Android ends the
+  /// foreground service on its own schedule; stopping just before that turns a
+  /// kill into a checkpoint, and the caches let the next run continue instead
+  /// of starting the library over.
+  static const Duration _scanBudget = Duration(minutes: 8);
+  DateTime _deadline = DateTime.now();
+  bool _paused = false;
+
   // Last measured scan cost, published to the app so Settings can show it
   // without anyone having to read logcat.
   String _rateText = '';
@@ -1606,6 +1614,8 @@ class MetadataScanTaskHandler extends TaskHandler {
 
   Future<void> _runScan() async {
     _errorText = '';
+    _paused = false;
+    _deadline = DateTime.now().add(_scanBudget);
     try {
       await _metaStore.load();
       await _listingStore.load();
@@ -1810,6 +1820,10 @@ class MetadataScanTaskHandler extends TaskHandler {
             controller,
             (track, index) async {
               if (_cancelled) return;
+              if (_outOfBudget) {
+                _paused = true;
+                return;
+              }
               final trackId = DriveUtils.effectiveId(track);
               final coverAlbum =
                   trackId == null ? null : coverProbeByTrack[trackId];
@@ -1874,6 +1888,11 @@ class MetadataScanTaskHandler extends TaskHandler {
         );
       }
 
+      if (_paused) {
+        await _finishScanPaused(albums, albumTracks);
+        return;
+      }
+
       // Even when all text metadata is already fresh, covers may still be
       // missing. Do not skip this phase just because there are no tracks in
       // the text-metadata queue.
@@ -1904,6 +1923,10 @@ class MetadataScanTaskHandler extends TaskHandler {
           controller,
           (album, index) async {
             if (_cancelled) return;
+            if (_outOfBudget) {
+              _paused = true;
+              return;
+            }
 
             final albumId =
                 _albumCacheKey(album, source: 'cover_scan_worker_album_id');
@@ -1937,6 +1960,11 @@ class MetadataScanTaskHandler extends TaskHandler {
             _deep = skipped;
             _failed = coverMissing;
             _publish(throttleMs: 2000);
+            // Fingerprints have to land as they are computed: a kill between
+            // writes makes the next run probe those albums all over again.
+            if (_done % 25 == 0) {
+              await _persistAlbumsBackground(albums);
+            }
           },
         );
       } finally {
@@ -1955,6 +1983,11 @@ class MetadataScanTaskHandler extends TaskHandler {
       debugPrint(
         'ArtworkHydration perf albumsDone=${coverTargets.length} coversFound=$found avgCoverMs=$avgCoverMs skippedCached=$skipped noCover=$coverMissing',
       );
+
+      if (_paused) {
+        await _finishScanPaused(albums, albumTracks);
+        return;
+      }
 
       await _metaStore.persistNow();
       await _persistAlbumsBackground(albums);
@@ -1979,6 +2012,25 @@ class MetadataScanTaskHandler extends TaskHandler {
       _publish(running: false, force: true);
       await FlutterForegroundTask.stopService();
     }
+  }
+
+  bool get _outOfBudget => DateTime.now().isAfter(_deadline);
+
+  /// Ends a run that used up its budget with work left. Persisting here is the
+  /// point: the tag store, the listing cache and the cover fingerprints are
+  /// what let the next run continue instead of re-reading the same files.
+  Future<void> _finishScanPaused(
+    List<Map<String, String>> albums,
+    Map<String, List<drive.File>> albumTracks,
+  ) async {
+    _enrichAlbumsBackground(albums, albumTracks);
+    await _metaStore.persistNow();
+    await _listingStore.persistNow();
+    await _persistAlbumsBackground(albums);
+    _phase = 'Paused';
+    debugPrint('MetadataScan paused done=$_done/$_total');
+    _publish(running: false, force: true);
+    await FlutterForegroundTask.stopService();
   }
 
   /// One readable line for the progress row; the log keeps the full error.
@@ -2453,13 +2505,19 @@ class MetadataScanTaskHandler extends TaskHandler {
       }
 
       final folderName = album['name'] ?? 'Album';
-      final folderGuess = _artistAlbumFromFolderBackground(folderName);
-      final displayName = _mostCommonBackground(albumNames).isNotEmpty
-          ? _mostCommonBackground(albumNames)
-          : folderGuess['album'] ?? folderName;
-      final artist = _mostCommonBackground(artists).isNotEmpty
-          ? _mostCommonBackground(artists)
-          : folderGuess['artist'] ?? '';
+      final tagAlbum = _mostCommonBackground(albumNames);
+      final tagArtist = _mostCommonBackground(artists);
+      // The same parser the library list uses: tags decide which half of the
+      // folder is which, per album, so the scanner and the UI cannot disagree.
+      final parsed = parseFolderName(
+        folderName,
+        tagArtist: tagArtist,
+        tagTitle: tagAlbum,
+      );
+      final displayName = tagAlbum.isNotEmpty
+          ? tagAlbum
+          : (parsed.album.isNotEmpty ? parsed.album : folderName);
+      final artist = tagArtist.isNotEmpty ? tagArtist : parsed.artist;
       final year = _mostCommonBackground(years).isNotEmpty
           ? _yearBackground(_mostCommonBackground(years))
           : _yearBackground('$displayName $folderName');
@@ -2475,24 +2533,6 @@ class MetadataScanTaskHandler extends TaskHandler {
   }
 }
 
-Map<String, String> _artistAlbumFromFolderBackground(String value) {
-  final cleaned = value
-      .replaceAll(RegExp(r'\s*\[(19|20)\d{2}\]\s*'), ' ')
-      .replaceAll(RegExp(r'\s*\((19|20)\d{2}\)\s*'), ' ')
-      .trim();
-
-  final parts = cleaned.split(RegExp(r'\s+[–—-]\s+'));
-  if (parts.length < 2) return const <String, String>{};
-
-  final artist = _cleanMetadataValue(parts.first);
-  final album = _cleanMetadataValue(parts.sublist(1).join(' - '));
-  if (artist.isEmpty || album.isEmpty) return const <String, String>{};
-
-  return {
-    'artist': artist,
-    'album': album,
-  };
-}
 
 String _cleanMetadataValue(String? value) {
   final cleaned = (value ?? '')

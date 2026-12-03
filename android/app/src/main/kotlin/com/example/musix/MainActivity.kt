@@ -18,6 +18,26 @@ class MainActivity : AudioServiceActivity() {
     private val localMusicChannelName = "musix/local_music"
     private var pendingPickResult: MethodChannel.Result? = null
 
+    override fun onCreate(savedInstanceState: android.os.Bundle?) {
+        // Ask for the fastest display mode the panel offers. Without this the
+        // activity sits in Android's 60 Hz "normal" frame-rate category even
+        // when the user has 120 Hz enabled, so animations cap at ~60 fps.
+        val currentDisplay = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            display
+        } else {
+            @Suppress("DEPRECATION")
+            windowManager.defaultDisplay
+        }
+        val fastest = currentDisplay?.supportedModes?.maxByOrNull { it.refreshRate }
+        if (fastest != null) {
+            val attrs = window.attributes
+            attrs.preferredDisplayModeId = fastest.modeId
+            attrs.preferredRefreshRate = fastest.refreshRate
+            window.attributes = attrs
+        }
+        super.onCreate(savedInstanceState)
+    }
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
 

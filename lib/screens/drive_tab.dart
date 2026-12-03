@@ -35,7 +35,7 @@ extension BuildDriveTabExtension on _MainScreenState {
                     _exploreFolder?.name ?? 'My Drive',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: GoogleFonts.inter(
+                    style: _interStyle(
                       fontSize: 26,
                       fontWeight: FontWeight.w900,
                       color: textColor,
@@ -66,7 +66,7 @@ extension BuildDriveTabExtension on _MainScreenState {
                       ),
                       child: Text(
                         _isScanning ? 'Scanning...' : 'Scan',
-                        style: GoogleFonts.inter(
+                        style: _interStyle(
                           fontWeight: FontWeight.w900,
                           fontSize: 13,
                           color: Colors.black,
@@ -91,7 +91,7 @@ extension BuildDriveTabExtension on _MainScreenState {
                           Text(
                             'Sign in to browse your Drive folders.',
                             textAlign: TextAlign.center,
-                            style: GoogleFonts.inter(
+                            style: _interStyle(
                               color: textColor,
                               fontSize: 16,
                               fontWeight: FontWeight.w900,
@@ -102,7 +102,7 @@ extension BuildDriveTabExtension on _MainScreenState {
                           Text(
                             'Your selected folders and scan state stay saved once you connect.',
                             textAlign: TextAlign.center,
-                            style: GoogleFonts.inter(
+                            style: _interStyle(
                               color: subTextColor,
                               fontSize: 13,
                               fontWeight: FontWeight.w700,
@@ -123,7 +123,7 @@ extension BuildDriveTabExtension on _MainScreenState {
                             ),
                             child: Text(
                               _signingIn ? 'Signing in...' : 'Sign in',
-                              style: GoogleFonts.inter(
+                              style: _interStyle(
                                 fontWeight: FontWeight.w900,
                               ),
                             ),
@@ -141,7 +141,7 @@ extension BuildDriveTabExtension on _MainScreenState {
                             const SizedBox(height: 14),
                             Text(
                               'Loading your Drive folders...',
-                              style: GoogleFonts.inter(
+                              style: _interStyle(
                                 color: subTextColor,
                                 fontSize: 13,
                                 fontWeight: FontWeight.w700,
@@ -171,7 +171,7 @@ extension BuildDriveTabExtension on _MainScreenState {
                                       Text(
                                         'Drive folders could not be loaded.',
                                         textAlign: TextAlign.center,
-                                        style: GoogleFonts.inter(
+                                        style: _interStyle(
                                           color: textColor,
                                           fontWeight: FontWeight.w900,
                                           height: 1.35,
@@ -181,7 +181,7 @@ extension BuildDriveTabExtension on _MainScreenState {
                                       Text(
                                         _driveExplorerLoadError!,
                                         textAlign: TextAlign.center,
-                                        style: GoogleFonts.inter(
+                                        style: _interStyle(
                                           color: subTextColor,
                                           fontSize: 12,
                                           height: 1.45,
@@ -192,7 +192,7 @@ extension BuildDriveTabExtension on _MainScreenState {
                                         onPressed: _ensureDriveExplorerLoaded,
                                         child: Text(
                                           'Try again',
-                                          style: GoogleFonts.inter(
+                                          style: _interStyle(
                                             color: glowColor,
                                             fontWeight: FontWeight.w900,
                                           ),
@@ -214,7 +214,7 @@ extension BuildDriveTabExtension on _MainScreenState {
                                         ? 'No Drive folders found yet.'
                                         : 'Nothing playable in this folder.',
                                     textAlign: TextAlign.center,
-                                    style: GoogleFonts.inter(
+                                    style: _interStyle(
                                         color: subTextColor, height: 1.5),
                                   ),
                                 ),
@@ -249,7 +249,7 @@ extension BuildDriveTabExtension on _MainScreenState {
                                               f.name ?? 'Folder',
                                               maxLines: 1,
                                               overflow: TextOverflow.ellipsis,
-                                              style: GoogleFonts.inter(
+                                              style: _interStyle(
                                                   fontWeight: FontWeight.w600,
                                                   color: textColor),
                                             ),

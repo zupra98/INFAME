@@ -357,21 +357,21 @@ class _NowPlayingMetaBlock extends StatelessWidget {
     final artist = (meta['artist'] ?? 'Unknown Artist').trim();
     final album = (meta['album'] ?? '').trim();
 
-    final titleStyle = GoogleFonts.inter(
+    final titleStyle = _interStyle(
       fontSize: compact ? 20 : 22,
       height: 1.06,
       fontWeight: FontWeight.w900,
       color: isDarkMode ? Colors.white.withOpacity(0.95) : _lightText,
       letterSpacing: -0.75,
     );
-    final artistStyle = GoogleFonts.inter(
+    final artistStyle = _interStyle(
       fontSize: compact ? 13 : 14,
       height: 1.08,
       fontWeight: FontWeight.w600,
       color: isDarkMode ? Colors.white.withOpacity(0.60) : _lightSubtext,
       letterSpacing: -0.12,
     );
-    final albumStyle = GoogleFonts.inter(
+    final albumStyle = _interStyle(
       fontSize: compact ? 11.5 : 12,
       height: 1.06,
       fontWeight: FontWeight.w700,
@@ -587,8 +587,10 @@ class _InteractiveCoverArtState extends State<_InteractiveCoverArt>
               : const [],
         ),
         clipBehavior: Clip.antiAlias,
+        // Instant cover swap. A 280 ms crossfade drew the old and the new
+        // album art on top of each other, which reads as a blurry smear.
         child: AnimatedSwitcher(
-          duration: const Duration(milliseconds: 280),
+          duration: Duration.zero,
           switchInCurve: Curves.easeOutCubic,
           switchOutCurve: Curves.easeInCubic,
           child: provider == null
@@ -613,7 +615,7 @@ class _InteractiveCoverArtState extends State<_InteractiveCoverArt>
                     if (wasSynchronouslyLoaded) return child;
                     return AnimatedOpacity(
                       opacity: frame == null ? 0 : 1,
-                      duration: const Duration(milliseconds: 240),
+                      duration: Duration.zero,
                       curve: Curves.easeOutCubic,
                       child: child,
                     );
@@ -922,7 +924,7 @@ class _LyricsSheetState extends State<_LyricsSheet> {
                     const Spacer(),
                     Text(
                       'Lyrics',
-                      style: GoogleFonts.inter(
+                      style: _interStyle(
                           fontSize: 17, fontWeight: FontWeight.w900),
                     ),
                     const Spacer(),
@@ -933,7 +935,7 @@ class _LyricsSheetState extends State<_LyricsSheet> {
                   '${widget.meta['title'] ?? ''} • ${widget.meta['artist'] ?? ''}',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: GoogleFonts.inter(
+                  style: _interStyle(
                     color: _textSub,
                     fontSize: 13,
                     fontWeight: FontWeight.w600,
@@ -953,7 +955,7 @@ class _LyricsSheetState extends State<_LyricsSheet> {
                         return Center(
                           child: Text(
                             'Could not load lyrics.',
-                            style: GoogleFonts.inter(
+                            style: _interStyle(
                                 color: _textSub, fontWeight: FontWeight.w700),
                           ),
                         );
@@ -966,7 +968,7 @@ class _LyricsSheetState extends State<_LyricsSheet> {
                           child: Text(
                             'No lyrics found for this track.',
                             textAlign: TextAlign.center,
-                            style: GoogleFonts.inter(
+                            style: _interStyle(
                                 color: _textSub, fontWeight: FontWeight.w700),
                           ),
                         );
@@ -997,7 +999,7 @@ class _LyricsSheetState extends State<_LyricsSheet> {
                                   return AnimatedDefaultTextStyle(
                                     duration: const Duration(milliseconds: 200),
                                     curve: Curves.easeOutCubic,
-                                    style: GoogleFonts.inter(
+                                    style: _interStyle(
                                       fontSize: isActive ? 23 : 19,
                                       height: 1.35,
                                       fontWeight: isActive
@@ -1027,7 +1029,7 @@ class _LyricsSheetState extends State<_LyricsSheet> {
                         physics: const BouncingScrollPhysics(),
                         child: Text(
                           plain,
-                          style: GoogleFonts.inter(
+                          style: _interStyle(
                             fontSize: 18,
                             height: 1.55,
                             fontWeight: FontWeight.w700,
@@ -1041,7 +1043,7 @@ class _LyricsSheetState extends State<_LyricsSheet> {
                 const SizedBox(height: 8),
                 Text(
                   'Lyrics by LRCLIB',
-                  style: GoogleFonts.inter(
+                  style: _interStyle(
                     color: _textSub,
                     fontSize: 11,
                     fontWeight: FontWeight.w700,
@@ -1064,6 +1066,7 @@ class _QueueSheet extends StatelessWidget {
   final VoidCallback? onClearUpcomingQueue;
   final Map<String, int> knownTrackDurationsMs;
   final Map<String, Duration> knownTrackDurations;
+  final String? Function(drive.File track, int index)? coverFor;
 
   const _QueueSheet({
     required this.colors,
@@ -1072,34 +1075,36 @@ class _QueueSheet extends StatelessWidget {
     this.onClearUpcomingQueue,
     required this.knownTrackDurationsMs,
     required this.knownTrackDurations,
+    this.coverFor,
   });
 
   @override
   Widget build(BuildContext context) {
     final safe = _safeColors(colors);
 
-    return BackdropFilter(
-      filter: ImageFilter.blur(sigmaX: 34, sigmaY: 34),
-      child: Container(
-        height: MediaQuery.of(context).size.height * 0.78,
+    return Container(
+      height: MediaQuery.of(context).size.height * 0.62,
+      decoration: BoxDecoration(
+        // Opaque: the queue is a list to read, not glass to see through.
+        color: _bg,
+        border: Border(top: BorderSide(color: Colors.white.withOpacity(0.10))),
+      ),
+      child: DecoratedBox(
         decoration: BoxDecoration(
-          borderRadius: BorderRadius.zero,
-          border:
-              Border(top: BorderSide(color: Colors.white.withOpacity(0.12))),
           gradient: LinearGradient(
             begin: Alignment.topCenter,
             end: Alignment.bottomCenter,
             colors: [
-              safe[0].withOpacity(0.30),
-              _bg.withOpacity(0.98),
-              Colors.black,
+              safe[1].withOpacity(0.14),
+              _bg.withOpacity(0.0),
             ],
+            stops: const [0.0, 0.22],
           ),
         ),
         child: SafeArea(
           top: false,
           child: Padding(
-            padding: const EdgeInsets.fromLTRB(20, 14, 20, 24),
+            padding: const EdgeInsets.fromLTRB(20, 14, 20, 0),
             child: Column(
               children: [
                 Row(
@@ -1112,7 +1117,7 @@ class _QueueSheet extends StatelessWidget {
                     const Spacer(),
                     Text(
                       'Queue',
-                      style: GoogleFonts.inter(
+                      style: _interStyle(
                           fontSize: 17, fontWeight: FontWeight.w900),
                     ),
                     const Spacer(),
@@ -1121,106 +1126,127 @@ class _QueueSheet extends StatelessWidget {
                 ),
                 Text(
                   '${_nowPlaying.queue.length} tracks',
-                  style: GoogleFonts.inter(
+                  style: _interStyle(
                     color: _textSub,
                     fontSize: 13,
                     fontWeight: FontWeight.w700,
                   ),
                 ),
-                const SizedBox(height: 18),
+                const SizedBox(height: 14),
                 Expanded(
-                  child: ListenableBuilder(
-                    listenable: _nowPlaying,
-                    builder: (context, _) {
-                      if (_nowPlaying.queue.isEmpty) {
-                        return Center(
-                          child: Text(
-                            'Queue is empty.',
-                            style: GoogleFonts.inter(
-                                color: _textSub, fontWeight: FontWeight.w700),
-                          ),
-                        );
-                      }
-
-                      final queue = _nowPlaying.queue;
-                      final activeIndex = _nowPlaying.queueIndex.clamp(
-                        0,
-                        queue.length - 1,
-                      );
-                      final currentTrack = queue[activeIndex];
-                      final upcomingTracks = queue.sublist(activeIndex + 1);
-
-                      return ListView(
-                        physics: const BouncingScrollPhysics(),
-                        children: [
-                          Text(
-                            'Now Playing',
-                            style: GoogleFonts.inter(
-                              color: _textSub,
-                              fontSize: 12,
-                              fontWeight: FontWeight.w800,
-                              letterSpacing: 0.4,
+                  child: RepaintBoundary(
+                    child: ListenableBuilder(
+                      listenable: _nowPlaying,
+                      builder: (context, _) {
+                        if (_nowPlaying.queue.isEmpty) {
+                          return Center(
+                            child: Text(
+                              'Queue is empty.',
+                              style: _interStyle(
+                                  color: _textSub,
+                                  fontWeight: FontWeight.w700),
                             ),
-                          ),
-                          const SizedBox(height: 8),
-                          _buildQueueRow(
-                            context,
-                            track: currentTrack,
-                            index: activeIndex,
-                            isActive: true,
-                          ),
-                          const SizedBox(height: 14),
-                          Row(
-                            children: [
-                              Text(
-                                'Up Next',
-                                style: GoogleFonts.inter(
+                          );
+                        }
+
+                        final queue = _nowPlaying.queue;
+                        final activeIndex = _nowPlaying.queueIndex.clamp(
+                          0,
+                          queue.length - 1,
+                        );
+                        final upcomingTracks = queue.sublist(activeIndex + 1);
+
+                        return ListView.builder(
+                          padding: const EdgeInsets.only(bottom: 24),
+                          physics: const BouncingScrollPhysics(),
+                          // Lazily built: opening the queue used to build every
+                          // row (and every artwork) up front.
+                          itemCount: upcomingTracks.isEmpty
+                              ? 4
+                              : 3 + upcomingTracks.length,
+                          itemBuilder: (context, i) {
+                            if (i == 0) {
+                              return Text(
+                                'Now Playing',
+                                style: _interStyle(
                                   color: _textSub,
                                   fontSize: 12,
                                   fontWeight: FontWeight.w800,
                                   letterSpacing: 0.4,
                                 ),
-                              ),
-                              const Spacer(),
-                              if (upcomingTracks.isNotEmpty &&
-                                  onClearUpcomingQueue != null)
-                                TextButton(
-                                  onPressed: onClearUpcomingQueue,
-                                  child: Text(
-                                    'Clear Queue',
-                                    style: GoogleFonts.inter(
-                                      color: safe[1],
-                                      fontSize: 12,
-                                      fontWeight: FontWeight.w800,
+                              );
+                            }
+                            if (i == 1) {
+                              return Padding(
+                                padding: const EdgeInsets.only(top: 8),
+                                child: _buildQueueRow(
+                                  context,
+                                  track: queue[activeIndex],
+                                  index: activeIndex,
+                                  isActive: true,
+                                  showDivider: upcomingTracks.isNotEmpty,
+                                ),
+                              );
+                            }
+                            if (i == 2) {
+                              return Padding(
+                                padding: const EdgeInsets.only(top: 14),
+                                child: Row(
+                                  children: [
+                                    Text(
+                                      'Up Next',
+                                      style: _interStyle(
+                                        color: _textSub,
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w800,
+                                        letterSpacing: 0.4,
+                                      ),
                                     ),
+                                    const Spacer(),
+                                    if (upcomingTracks.isNotEmpty &&
+                                        onClearUpcomingQueue != null)
+                                      TextButton(
+                                        onPressed: onClearUpcomingQueue,
+                                        child: Text(
+                                          'Clear Queue',
+                                          style: _interStyle(
+                                            color: safe[1],
+                                            fontSize: 12,
+                                            fontWeight: FontWeight.w800,
+                                          ),
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                              );
+                            }
+                            if (upcomingTracks.isEmpty) {
+                              return Padding(
+                                padding:
+                                    const EdgeInsets.symmetric(vertical: 12),
+                                child: Text(
+                                  'No upcoming songs.',
+                                  style: _interStyle(
+                                    color: _textSub,
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w600,
                                   ),
                                 ),
-                            ],
-                          ),
-                          const SizedBox(height: 6),
-                          if (upcomingTracks.isEmpty)
-                            Padding(
-                              padding: const EdgeInsets.symmetric(vertical: 12),
-                              child: Text(
-                                'No upcoming songs.',
-                                style: GoogleFonts.inter(
-                                  color: _textSub,
-                                  fontSize: 13,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                            ),
-                          for (var i = activeIndex + 1; i < queue.length; i++)
-                            _buildQueueRow(
+                              );
+                            }
+                            final trackIndex = activeIndex + 1 + (i - 3);
+                            return _buildQueueRow(
                               context,
-                              track: queue[i],
-                              index: i,
+                              track: queue[trackIndex],
+                              index: trackIndex,
                               isActive: false,
                               allowRemove: onRemoveQueueItemAt != null,
-                            ),
-                        ],
-                      );
-                    },
+                              showDivider: trackIndex != queue.length - 1,
+                            );
+                          },
+                        );
+                      },
+                    ),
                   ),
                 ),
               ],
@@ -1231,12 +1257,41 @@ class _QueueSheet extends StatelessWidget {
     );
   }
 
+  Widget _queueArtwork(drive.File track, int index) {
+    final provider =
+        _coverProvider(coverFor?.call(track, index), cacheSize: 128);
+    const size = 44.0;
+
+    Widget fallback() => Container(
+          width: size,
+          height: size,
+          color: Colors.white.withOpacity(0.07),
+          alignment: Alignment.center,
+          child: Icon(Icons.music_note_rounded, size: 20, color: _textSub),
+        );
+
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(8),
+      child: provider == null
+          ? fallback()
+          : Image(
+              image: provider,
+              width: size,
+              height: size,
+              fit: BoxFit.cover,
+              gaplessPlayback: true,
+              errorBuilder: (_, __, ___) => fallback(),
+            ),
+    );
+  }
+
   Widget _buildQueueRow(
     BuildContext context, {
     required drive.File track,
     required int index,
     required bool isActive,
     bool allowRemove = false,
+    bool showDivider = false,
   }) {
     final safe = _safeColors(colors);
     final meta = DriveUtils.getTrackMeta(track);
@@ -1250,86 +1305,91 @@ class _QueueSheet extends StatelessWidget {
       duration = knownTrackDurations[trackKey];
     }
 
-    return GestureDetector(
-      onTap: () async {
-        await onPlayFromQueue(track, index);
-      },
-      behavior: HitTestBehavior.opaque,
-      child: Container(
-        margin: const EdgeInsets.only(bottom: 8),
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
-        decoration: BoxDecoration(
-          color: isActive ? Colors.white.withOpacity(0.11) : Colors.transparent,
-          borderRadius: BorderRadius.circular(16),
-          border: Border.all(
-            color: isActive ? safe[1].withOpacity(0.40) : Colors.transparent,
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        GestureDetector(
+          onTap: () async {
+            await onPlayFromQueue(track, index);
+          },
+          behavior: HitTestBehavior.opaque,
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+            decoration: isActive
+                ? BoxDecoration(
+                    color: safe[1].withOpacity(0.10),
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(
+                      color: safe[1].withOpacity(0.38),
+                    ),
+                  )
+                : null,
+            child: Row(
+              children: [
+                _queueArtwork(track, index),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        meta['title'] ?? 'Unknown',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: _interStyle(
+                          color: isActive ? safe[1] : _textPri,
+                          fontSize: 15,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                      const SizedBox(height: 3),
+                      Text(
+                        meta['artist'] ?? 'Unknown Artist',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: _interStyle(
+                          color: _textSub,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                if (duration != null)
+                  Padding(
+                    padding: const EdgeInsets.only(left: 12),
+                    child: Text(
+                      '${duration.inMinutes}:${(duration.inSeconds % 60).toString().padLeft(2, '0')}',
+                      style: _interStyle(
+                        color: _textSub,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                if (isActive)
+                  Icon(Icons.graphic_eq_rounded, color: safe[1], size: 22),
+                if (!isActive && allowRemove)
+                  IconButton(
+                    onPressed: () => onRemoveQueueItemAt?.call(index),
+                    icon: Icon(Icons.close_rounded,
+                        color: _textSub.withOpacity(0.9), size: 20),
+                    splashRadius: 18,
+                  ),
+              ],
+            ),
           ),
         ),
-        child: Row(
-          children: [
-            SizedBox(
-              width: 28,
-              child: Text(
-                '${index + 1}',
-                style: GoogleFonts.inter(
-                  color: isActive ? safe[1] : _textSub,
-                  fontWeight: FontWeight.w800,
-                ),
-              ),
+        if (showDivider)
+          Padding(
+            padding: const EdgeInsets.only(left: 66, right: 10),
+            child: Container(
+              height: 0.6,
+              color: Colors.white.withOpacity(0.07),
             ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    meta['title'] ?? 'Unknown',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: GoogleFonts.inter(
-                      color: isActive ? safe[1] : _textPri,
-                      fontSize: 15,
-                      fontWeight: FontWeight.w800,
-                    ),
-                  ),
-                  const SizedBox(height: 3),
-                  Text(
-                    meta['artist'] ?? 'Unknown Artist',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: GoogleFonts.inter(
-                      color: _textSub,
-                      fontSize: 12,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            if (duration != null)
-              Padding(
-                padding: const EdgeInsets.only(left: 12),
-                child: Text(
-                  '${duration.inMinutes}:${(duration.inSeconds % 60).toString().padLeft(2, '0')}',
-                  style: GoogleFonts.inter(
-                    color: _textSub,
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-              ),
-            if (isActive)
-              Icon(Icons.graphic_eq_rounded, color: safe[1], size: 22),
-            if (!isActive && allowRemove)
-              IconButton(
-                onPressed: () => onRemoveQueueItemAt?.call(index),
-                icon: Icon(Icons.close_rounded,
-                    color: _textSub.withOpacity(0.9), size: 20),
-                splashRadius: 18,
-              ),
-          ],
-        ),
-      ),
+          ),
+      ],
     );
   }
 }
@@ -1379,7 +1439,6 @@ class _PlayerFloatingBar extends StatelessWidget {
                 state?.processingState == ProcessingState.loading ||
                     state?.processingState == ProcessingState.buffering;
 
-            final glowColor = isDarkMode ? _neonPurple : _lightAccentPink;
             final bgColor = isDarkMode ? _darkBg : _lightGlassBase;
 
             return GestureDetector(
@@ -1391,21 +1450,23 @@ class _PlayerFloatingBar extends StatelessWidget {
               behavior: HitTestBehavior.opaque,
               child: ClipRRect(
                 borderRadius: BorderRadius.circular(20),
-                child: BackdropFilter(
-                  filter: ImageFilter.blur(sigmaX: 40, sigmaY: 40),
-                  child: Container(
+                child: Container(
                     height: 82,
                     decoration: BoxDecoration(
                       color: isDarkMode
-                          ? bgColor.withOpacity(0.40)
-                          : _lightGlassBase.withOpacity(0.82),
+                          ? bgColor.withOpacity(0.94)
+                          : _lightGlassBase.withOpacity(0.96),
                       borderRadius: BorderRadius.circular(20),
                       border: Border.all(
-                          color: glowColor.withOpacity(0.30), width: 1),
+                        color: isDarkMode
+                            ? Colors.white.withOpacity(0.12)
+                            : _lightText.withOpacity(0.08),
+                        width: 1,
+                      ),
                       boxShadow: [
                         BoxShadow(
-                          color: glowColor.withOpacity(0.18),
-                          blurRadius: 28,
+                          color: Colors.black.withOpacity(0.32),
+                          blurRadius: 24,
                           offset: const Offset(0, 10),
                         ),
                       ],
@@ -1429,13 +1490,13 @@ class _PlayerFloatingBar extends StatelessWidget {
                               ),
                               const SizedBox(width: 12),
                               Expanded(
-                                child: AnimatedSwitcher(
-                                  duration: const Duration(milliseconds: 240),
-                                  switchInCurve: Curves.easeOutCubic,
-                                  switchOutCurve: Curves.easeInCubic,
+                                // Instant swap. The crossfade drew the old and
+                                // the new title on top of each other for 240 ms,
+                                // which read as a blur on every track change.
+                                child: KeyedSubtree(
+                                  key: ValueKey(
+                                      '${track.id}_${meta['title']}_${meta['artist']}'),
                                   child: Column(
-                                    key: ValueKey(
-                                        '${track.id}_${meta['title']}_${meta['artist']}'),
                                     mainAxisAlignment: MainAxisAlignment.center,
                                     crossAxisAlignment:
                                         CrossAxisAlignment.start,
@@ -1444,7 +1505,7 @@ class _PlayerFloatingBar extends StatelessWidget {
                                         meta['title'] ?? 'Unknown',
                                         maxLines: 1,
                                         overflow: TextOverflow.ellipsis,
-                                        style: GoogleFonts.inter(
+                                        style: _interStyle(
                                           fontSize: 15,
                                           height: 1.05,
                                           fontWeight: FontWeight.w800,
@@ -1459,7 +1520,7 @@ class _PlayerFloatingBar extends StatelessWidget {
                                         meta['artist'] ?? 'Unknown Artist',
                                         maxLines: 1,
                                         overflow: TextOverflow.ellipsis,
-                                        style: GoogleFonts.inter(
+                                        style: _interStyle(
                                           fontSize: 12,
                                           height: 1.05,
                                           fontWeight: FontWeight.w600,
@@ -1490,9 +1551,12 @@ class _PlayerFloatingBar extends StatelessWidget {
                                         : _lightAccentPink.withOpacity(0.12),
                                     shape: BoxShape.circle,
                                   ),
+                                  // No fade: cross-fading play into pause
+                                  // overlaps the two glyphs into a blur.
                                   child: AnimatedContentSwap(
                                     swapKey:
                                         'mini-action-$isLoading-$isPlaying',
+                                    duration: Duration.zero,
                                     child: isLoading
                                         ? SizedBox(
                                             width: 20,
@@ -1569,7 +1633,10 @@ class _PlayerFloatingBar extends StatelessWidget {
                                           ? Colors.white.withOpacity(0.15)
                                           : _lightAccentPink.withOpacity(0.10),
                                       valueColor: AlwaysStoppedAnimation<Color>(
-                                          glowColor.withOpacity(0.80)),
+                                        isDarkMode
+                                            ? Colors.white.withOpacity(0.80)
+                                            : _lightAccentPink,
+                                      ),
                                     ),
                                   );
                                 },
@@ -1580,7 +1647,6 @@ class _PlayerFloatingBar extends StatelessWidget {
                       ],
                     ),
                   ),
-                ),
               ),
             );
           },
@@ -1617,11 +1683,16 @@ class _PremiumCoverArt extends StatelessWidget {
       height: size,
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(radius),
-        gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [safe[0], safe[1], safe[2]],
-        ),
+        // Only a placeholder cover gets the album gradient; with real artwork
+        // the gradient used to peek out as a pink/purple ring around the edge.
+        color: provider == null ? null : const Color(0xFF101014),
+        gradient: provider == null
+            ? LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [safe[0], safe[1], safe[2]],
+              )
+            : null,
         boxShadow: shadow
             ? [
                 // Soft diffused drop-shadow using album colors
@@ -1648,8 +1719,10 @@ class _PremiumCoverArt extends StatelessWidget {
             : const [],
       ),
       clipBehavior: Clip.antiAlias,
+      // Instant cover swap: see the comment on the other cover widget. The
+      // crossfade superimposed two artworks and looked blurry.
       child: AnimatedSwitcher(
-        duration: const Duration(milliseconds: 280),
+        duration: Duration.zero,
         switchInCurve: Curves.easeOutCubic,
         switchOutCurve: Curves.easeInCubic,
         child: provider == null
@@ -1673,7 +1746,7 @@ class _PremiumCoverArt extends StatelessWidget {
                   if (wasSynchronouslyLoaded) return child;
                   return AnimatedOpacity(
                     opacity: frame == null ? 0 : 1,
-                    duration: const Duration(milliseconds: 240),
+                    duration: Duration.zero,
                     curve: Curves.easeOutCubic,
                     child: child,
                   );
@@ -1714,6 +1787,7 @@ class _FullScreenPlayerSheet extends StatefulWidget {
   final VoidCallback onToggleLiked;
   final Map<String, int> knownTrackDurationsMs;
   final Map<String, Duration> knownTrackDurations;
+  final String? Function(drive.File track)? coverForTrack;
 
   const _FullScreenPlayerSheet({
     required this.player,
@@ -1729,6 +1803,7 @@ class _FullScreenPlayerSheet extends StatefulWidget {
     required this.onToggleLiked,
     required this.knownTrackDurationsMs,
     required this.knownTrackDurations,
+    this.coverForTrack,
   });
 
   @override
@@ -1770,9 +1845,26 @@ class _FullScreenPlayerSheetState extends State<_FullScreenPlayerSheet> {
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
+      useSafeArea: true,
       backgroundColor: Colors.transparent,
       barrierColor: Colors.black.withOpacity(0.70),
+      // Ease the sheet itself instead of the default spring over a heavily
+      // blurred now-playing background.
+      sheetAnimationStyle: const AnimationStyle(
+        duration: Duration(milliseconds: 240),
+        reverseDuration: Duration(milliseconds: 170),
+        curve: Curves.easeOutCubic,
+        reverseCurve: Curves.easeInCubic,
+      ),
       builder: (_) {
+        String? coverFor(drive.File track, int index) {
+          if (index == _nowPlaying.queueIndex) {
+            final current = (_nowPlaying.currentCoverUrl ?? '').trim();
+            if (current.isNotEmpty) return current;
+          }
+          return widget.coverForTrack?.call(track);
+        }
+
         return _QueueSheet(
           colors: colors,
           onPlayFromQueue: widget.onPlayFromQueue,
@@ -1780,6 +1872,7 @@ class _FullScreenPlayerSheetState extends State<_FullScreenPlayerSheet> {
           onClearUpcomingQueue: widget.onClearUpcomingQueue,
           knownTrackDurationsMs: widget.knownTrackDurationsMs,
           knownTrackDurations: widget.knownTrackDurations,
+          coverFor: coverFor,
         );
       },
     );
@@ -1818,7 +1911,7 @@ class _FullScreenPlayerSheetState extends State<_FullScreenPlayerSheet> {
             ),
             title: Text(
               title,
-              style: GoogleFonts.inter(
+              style: _interStyle(
                 color: Colors.white,
                 fontSize: 15,
                 fontWeight: FontWeight.w800,
@@ -1826,7 +1919,7 @@ class _FullScreenPlayerSheetState extends State<_FullScreenPlayerSheet> {
             ),
             subtitle: Text(
               subtitle,
-              style: GoogleFonts.inter(
+              style: _interStyle(
                 color: Colors.white.withOpacity(0.48),
                 fontSize: 12,
                 fontWeight: FontWeight.w600,
@@ -1920,7 +2013,7 @@ class _FullScreenPlayerSheetState extends State<_FullScreenPlayerSheet> {
                   const SizedBox(height: 12),
                   Text(
                     'Nothing playing',
-                    style: GoogleFonts.inter(
+                    style: _interStyle(
                       color: widget.isDarkMode
                           ? Colors.white.withOpacity(0.9)
                           : _lightText,
@@ -1932,7 +2025,7 @@ class _FullScreenPlayerSheetState extends State<_FullScreenPlayerSheet> {
                   Text(
                     'Pick something from Home or Library',
                     textAlign: TextAlign.center,
-                    style: GoogleFonts.inter(
+                    style: _interStyle(
                       color: widget.isDarkMode
                           ? Colors.white.withOpacity(0.55)
                           : _lightSubtext,
@@ -1953,10 +2046,10 @@ class _FullScreenPlayerSheetState extends State<_FullScreenPlayerSheet> {
         final media = MediaQuery.of(context);
         final width = media.size.width;
         final height = media.size.height;
-        final compact = height <= 780;
+        final compact = height <= 720;
         final ultraCompact = height <= 700;
-        final maxByHeight = compact ? height * 0.33 : height * 0.38;
-        final artworkSize = math.min(math.min(width - 48, 320.0), maxByHeight);
+        final maxByHeight = compact ? height * 0.36 : height * 0.42;
+        final artworkSize = math.min(math.min(width - 40, 340.0), maxByHeight);
 
         return StreamBuilder<PlayerState>(
           stream: widget.player.playerStateStream,
@@ -2008,20 +2101,21 @@ class _FullScreenPlayerSheetState extends State<_FullScreenPlayerSheet> {
                       // visually indistinguishable from 160 σ, and far cheaper:
                       // this subtree is rebuilt on every playback event.
                       child: RepaintBoundary(
-                        child: ImageFiltered(
-                        imageFilter: ImageFilter.blur(sigmaX: 64, sigmaY: 64),
                         child: Opacity(
-                          opacity: widget.isDarkMode ? 0.12 : 0.08,
+                          opacity: widget.isDarkMode ? 0.14 : 0.09,
                           child: Transform.scale(
                             scale: 2.0,
+                            // A 24 px decode magnified is the cheapest blur
+                            // there is: no filter pass, just texture scaling.
                             child: Image(
-                              image: provider,
+                              image: ResizeImage(provider!, width: 24,
+                                  height: 24, allowUpscaling: true),
                               fit: BoxFit.cover,
                               gaplessPlayback: true,
+                              filterQuality: FilterQuality.low,
                             ),
                           ),
                         ),
-                      ),
                       ),
                     ),
                   Positioned.fill(
@@ -2089,7 +2183,7 @@ class _FullScreenPlayerSheetState extends State<_FullScreenPlayerSheet> {
                               const Spacer(),
                               Text(
                                 'NOW PLAYING',
-                                style: GoogleFonts.inter(
+                                style: _interStyle(
                                   color: widget.isDarkMode
                                       ? Colors.white.withOpacity(0.46)
                                       : _lightSubtext.withOpacity(0.60),
@@ -2130,7 +2224,7 @@ class _FullScreenPlayerSheetState extends State<_FullScreenPlayerSheet> {
                               ),
                             ),
                           ),
-                          SizedBox(height: compact ? 12 : 18),
+                          const Spacer(flex: 2),
                           _NowPlayingMetaBlock(
                             meta: {
                               ...meta,
@@ -2140,7 +2234,7 @@ class _FullScreenPlayerSheetState extends State<_FullScreenPlayerSheet> {
                             isDarkMode: widget.isDarkMode,
                             compact: compact,
                           ),
-                          SizedBox(height: compact ? 12 : 18),
+                          const Spacer(flex: 1),
                           SizedBox(
                             height: compact ? 56 : 62,
                             child: StreamBuilder<Duration>(
@@ -2204,7 +2298,7 @@ class _FullScreenPlayerSheetState extends State<_FullScreenPlayerSheet> {
                                             children: [
                                               Text(
                                                 _formatTime(pos),
-                                                style: GoogleFonts.inter(
+                                                style: _interStyle(
                                                     color: widget.isDarkMode
                                                         ? Colors.white
                                                             .withOpacity(0.52)
@@ -2216,7 +2310,7 @@ class _FullScreenPlayerSheetState extends State<_FullScreenPlayerSheet> {
                                               ),
                                               Text(
                                                 '-${_formatTime(remaining)}',
-                                                style: GoogleFonts.inter(
+                                                style: _interStyle(
                                                     color: widget.isDarkMode
                                                         ? Colors.white
                                                             .withOpacity(0.52)
@@ -2276,6 +2370,7 @@ class _FullScreenPlayerSheetState extends State<_FullScreenPlayerSheet> {
                                       child: AnimatedContentSwap(
                                         swapKey:
                                             'full-action-$isLoading-$isPlaying',
+                                        duration: Duration.zero,
                                         child: isLoading
                                             ? SizedBox(
                                                 width: 30,
@@ -2319,6 +2414,7 @@ class _FullScreenPlayerSheetState extends State<_FullScreenPlayerSheet> {
                           SizedBox(height: ultraCompact ? 2 : 6),
                           _SystemVolumeSlider(isDarkMode: widget.isDarkMode),
                           SizedBox(height: ultraCompact ? 8 : 12),
+                          const Spacer(flex: 1),
                           Row(
                             mainAxisAlignment: MainAxisAlignment.spaceEvenly,
                             children: [
@@ -2387,14 +2483,14 @@ class _PremiumActionButton extends StatelessWidget {
       behavior: HitTestBehavior.opaque,
       child: ClipRRect(
         borderRadius: BorderRadius.circular(20),
-        child: BackdropFilter(
-          filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
-          child: Container(
+        // A solid tint, not a backdrop blur: three of these sit on the now
+        // playing screen and each one cost a full backdrop pass per frame.
+        child: Container(
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
             decoration: BoxDecoration(
               color: isDarkMode
-                  ? Colors.white.withOpacity(0.10)
-                  : _lightSurface.withOpacity(0.60),
+                  ? Colors.white.withOpacity(0.14)
+                  : _lightSurface.withOpacity(0.75),
               borderRadius: BorderRadius.circular(20),
               border: Border.all(
                 color: isDarkMode
@@ -2414,7 +2510,7 @@ class _PremiumActionButton extends StatelessWidget {
                 const SizedBox(height: 4),
                 Text(
                   label,
-                  style: GoogleFonts.inter(
+                  style: _interStyle(
                     color: isDarkMode
                         ? Colors.white.withOpacity(0.70)
                         : _lightText,
@@ -2425,7 +2521,6 @@ class _PremiumActionButton extends StatelessWidget {
                 ),
               ],
             ),
-          ),
         ),
       ),
     );
@@ -2454,7 +2549,7 @@ class _AudioQualityBadge extends StatelessWidget {
       maxLines: 1,
       overflow: TextOverflow.ellipsis,
       textAlign: TextAlign.center,
-      style: GoogleFonts.inter(
+      style: _interStyle(
         color: Colors.white.withOpacity(0.58),
         fontSize: 11.5,
         fontWeight: FontWeight.w800,

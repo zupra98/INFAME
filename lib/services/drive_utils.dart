@@ -110,7 +110,31 @@ class DriveUtils {
   // Splitting on any hyphen turned "AC-DC - Back In Black" into artist "AC".
   static final RegExp _artistSeparatorRe = RegExp(r'\s+[-–—]\s+');
 
+  /// Set once by the app: resolves a track's album artist, so a track with
+  /// no usable artist of its own does not read "Unknown Artist".
+  static String Function(String trackId)? trackArtistFallback;
+
+  /// Chosen track values (Discogs/MusicBrainz) win over the file's tags.
   static Map<String, String> getTrackMeta(drive.File f) {
+    final id = effectiveId(f) ?? '';
+    final meta = TrackOverrideStore.merge(id, _tagTrackMeta(f));
+
+    final artist = (meta['artist'] ?? '').trim();
+    final usable = artist.isNotEmpty &&
+        artist.toLowerCase() != 'unknown artist' &&
+        artist.toLowerCase() != 'unknown';
+    if (usable) return meta;
+
+    final fallback = trackArtistFallback?.call(id) ?? '';
+    if (fallback.isEmpty) return meta;
+    return <String, String>{
+      ...meta,
+      'artist': fallback,
+      'albumArtist': fallback,
+    };
+  }
+
+  static Map<String, String> _tagTrackMeta(drive.File f) {
     final cached = _metaStore.peekFresh(f) ?? _metaStore.peek(f);
     if (cached != null) return cached.toMap();
 

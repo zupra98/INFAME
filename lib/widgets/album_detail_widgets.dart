@@ -6,9 +6,17 @@ extension _AlbumDetailWidgetsExtension on _MainScreenState {
     final albumId = album['id'] ?? '';
     final brain = _libraryBrain[albumId] ?? <String, String>{};
     final albumName = album['displayName'] ?? album['name'] ?? 'Unknown Album';
-    final artist = album['artist'] ?? '';
-    final year = brain['year'] ?? album['year'] ?? '';
-    final genre = brain['genre'] ?? album['genre'] ?? '';
+    final override = _overrideForAlbum(_viewingAlbum!);
+    final overrideArtist = (override['artist'] ?? '').trim();
+    final artist = overrideArtist.isNotEmpty
+        ? overrideArtist
+        : (album['artist'] ?? '');
+    final year =
+        (override['year'] ?? brain['year'] ?? album['year'] ?? '')
+            .trim();
+    final genre =
+        (override['genre'] ?? brain['genre'] ?? album['genre'] ?? '')
+            .trim();
     final coverUrl = album['cover'] ?? brain['cover'] ?? '';
     final colors = _safeColors(_currentDynamicColors);
     final glowColor = _isDarkMode ? _neonPurple : _neonMagenta;
@@ -33,7 +41,9 @@ extension _AlbumDetailWidgetsExtension on _MainScreenState {
           break;
         }
       }
-      final displayArtist = metadataArtist.isNotEmpty ? metadataArtist : artist;
+      final displayArtist = overrideArtist.isNotEmpty
+          ? overrideArtist
+          : (metadataArtist.isNotEmpty ? metadataArtist : artist);
       if (displayArtist.trim().isNotEmpty) infoParts.add(displayArtist.trim());
 
       // Year from metadata or brain
@@ -91,29 +101,29 @@ extension _AlbumDetailWidgetsExtension on _MainScreenState {
               shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(18)),
               onSelected: (value) {
-                if (value == 'load_metadata') {
-                  _loadMetadataForCurrentAlbum();
+                if (value == 'metadata_source') {
+                  _showMetadataSourcePicker();
                 } else if (value == 'choose_artwork') {
                   _showArtworkSourcePicker();
                 } else if (value == 'refresh_cover') {
                   _refreshCurrentAlbumCover();
+                } else if (value == 'fix_artist') {
+                  _showAlbumArtistFixDialog();
                 } else if (value == 'remove_album') {
                   _removeCurrentAlbumFromLibrary();
                 }
               },
               itemBuilder: (context) => [
                 PopupMenuItem(
-                  value: 'load_metadata',
-                  enabled: !_albumMetadataLoading && !_loadingMetadata,
+                  value: 'metadata_source',
                   child: Row(
                     children: [
-                      Icon(Icons.tag_rounded, color: glowColor, size: 20),
+                      Icon(Icons.travel_explore_rounded,
+                          color: glowColor, size: 20),
                       const SizedBox(width: 12),
                       Text(
-                        _albumMetadataLoading
-                            ? 'Loading metadata...'
-                            : 'Load metadata for album',
-                        style: GoogleFonts.inter(
+                        'Choose metadata source',
+                        style: _interStyle(
                           color: _textPri,
                           fontWeight: FontWeight.w700,
                         ),
@@ -130,7 +140,24 @@ extension _AlbumDetailWidgetsExtension on _MainScreenState {
                       const SizedBox(width: 12),
                       Text(
                         'Choose artwork source',
-                        style: GoogleFonts.inter(
+                        style: _interStyle(
+                          color: _textPri,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                PopupMenuItem(
+                  value: 'fix_artist',
+                  child: Row(
+                    children: [
+                      Icon(Icons.person_search_rounded,
+                          color: glowColor, size: 20),
+                      const SizedBox(width: 12),
+                      Text(
+                        'Fix album artist',
+                        style: _interStyle(
                           color: _textPri,
                           fontWeight: FontWeight.w700,
                         ),
@@ -147,7 +174,7 @@ extension _AlbumDetailWidgetsExtension on _MainScreenState {
                       const SizedBox(width: 12),
                       Text(
                         'Remove from app library',
-                        style: GoogleFonts.inter(
+                        style: _interStyle(
                           color: Colors.redAccent,
                           fontWeight: FontWeight.w800,
                         ),
@@ -215,7 +242,7 @@ extension _AlbumDetailWidgetsExtension on _MainScreenState {
                 const SizedBox(height: 26),
                 Text(
                   albumName,
-                  style: GoogleFonts.inter(
+                  style: _interStyle(
                     fontSize: 32,
                     fontWeight: FontWeight.w900,
                     color: _isDarkMode ? Colors.white : _neonMagenta,
@@ -232,7 +259,7 @@ extension _AlbumDetailWidgetsExtension on _MainScreenState {
                           : 'Album • Drive Library'),
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
-                  style: GoogleFonts.inter(
+                  style: _interStyle(
                     color: _isDarkMode
                         ? const Color(0xFFFFB6E1).withOpacity(0.9)
                         : Colors.black.withOpacity(0.85),
@@ -262,6 +289,7 @@ extension _AlbumDetailWidgetsExtension on _MainScreenState {
                         onTap: () => _playCurrentAlbum(shuffle: true),
                       ),
                     ),
+                    // Cover picking lives in the album's 3-dot menu, not here.
                   ],
                 ),
                 const SizedBox(height: 18),
@@ -284,7 +312,7 @@ extension _AlbumDetailWidgetsExtension on _MainScreenState {
                             const SizedBox(width: 10),
                             Text(
                               'Loading album metadata $_albumMetadataDone/$_albumMetadataTotal',
-                              style: GoogleFonts.inter(
+                              style: _interStyle(
                                 color: _textSub,
                                 fontSize: 12,
                                 fontWeight: FontWeight.w800,

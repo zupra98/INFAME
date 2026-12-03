@@ -514,7 +514,7 @@ extension _LocalFileSourceExtension on _MainScreenState {
                       children: [
                         Text(
                           title,
-                          style: GoogleFonts.inter(
+                          style: _interStyle(
                             color: textColor,
                             fontSize: 16,
                             fontWeight: FontWeight.w900,
@@ -523,7 +523,7 @@ extension _LocalFileSourceExtension on _MainScreenState {
                         const SizedBox(height: 5),
                         Text(
                           subtitle,
-                          style: GoogleFonts.inter(
+                          style: _interStyle(
                             color: subColor,
                             fontSize: 13,
                             height: 1.4,
@@ -580,7 +580,7 @@ extension _LocalFileSourceExtension on _MainScreenState {
                     Text(
                       'Add local music',
                       textAlign: TextAlign.center,
-                      style: GoogleFonts.inter(
+                      style: _interStyle(
                         color: textColor,
                         fontSize: 24,
                         fontWeight: FontWeight.w900,
@@ -590,7 +590,7 @@ extension _LocalFileSourceExtension on _MainScreenState {
                     Text(
                       'Pick individual files or scan a whole folder.',
                       textAlign: TextAlign.center,
-                      style: GoogleFonts.inter(
+                      style: _interStyle(
                         color: subColor,
                         fontSize: 13,
                         height: 1.45,

@@ -270,7 +270,7 @@ void main() {
       final visited = <String>[];
 
       final foldersVisited = await crawlFolderTree(
-        (id, name) async {
+        (id, name, parentId) async {
           visited.add(id);
           return tree[id] ?? const <List<String>>[];
         },
@@ -291,7 +291,7 @@ void main() {
       var maxSeen = 0;
 
       final foldersVisited = await crawlFolderTree(
-        (id, name) async {
+        (id, name, parentId) async {
           inFlight++;
           if (inFlight > maxSeen) maxSeen = inFlight;
           await Future<void>.delayed(const Duration(milliseconds: 5));
@@ -317,7 +317,7 @@ void main() {
       final errors = <String>[];
 
       final foldersVisited = await crawlFolderTree(
-        (id, name) async {
+        (id, name, parentId) async {
           visited.add(id);
           if (id == 'broken') throw StateError('File not found: 404');
           return id == 'root'
@@ -341,13 +341,48 @@ void main() {
 
     test('a folder with no sub folders completes', () async {
       final foldersVisited = await crawlFolderTree(
-        (id, name) async => const <List<String>>[],
+        (id, name, parentId) async => const <List<String>>[],
         roots: [
           ['only', 'Only']
         ],
       );
 
       expect(foldersVisited, 1);
+    });
+  });
+
+  group('album identity', () {
+    test('two albums sharing a name stay separate', () {
+      expect(
+        albumGroupKey('folder-a', 'Greatest Hits', 'root'),
+        isNot(albumGroupKey('folder-b', 'Greatest Hits', 'root')),
+      );
+    });
+
+    test('a disc folder joins the album folder that holds it', () {
+      final album = albumGroupKey('album-folder', 'Illmatic', 'root');
+      expect(albumGroupKey('disc-2', 'Disc 2', 'album-folder'), album);
+    });
+
+    test('disc folders of different albums do not merge', () {
+      expect(
+        albumGroupKey('cd-a', 'CD 1', 'album-a'),
+        isNot(albumGroupKey('cd-b', 'CD 1', 'album-b')),
+      );
+    });
+
+    test('a folder literally called "Disc 2" no longer strips to nothing', () {
+      expect(albumDisplayName('Disc 2'), '');
+      expect(
+        albumGroupKey('only-disc', 'Disc 2', 'album-x'),
+        albumGroupKey('album-x', 'Anything at all', 'root'),
+      );
+    });
+
+    test('keeps a normal name and drops only the disc suffix', () {
+      expect(albumDisplayName('Ta det lugnt'), 'Ta det lugnt');
+      expect(albumDisplayName('The Wall (Disc 2)'), 'The Wall');
+      expect(albumDisplayName('Madvillainy CD1'), 'Madvillainy');
     });
   });
 }

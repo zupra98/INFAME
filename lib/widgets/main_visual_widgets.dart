@@ -198,7 +198,7 @@ extension _MainVisualWidgetsExtension on _MainScreenState {
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(msg,
-            style: GoogleFonts.inter(
+            style: _interStyle(
                 color: Colors.black, fontWeight: FontWeight.w900)),
         backgroundColor: _accentDefault,
         behavior: SnackBarBehavior.floating,
@@ -271,7 +271,7 @@ extension _MainVisualWidgetsExtension on _MainScreenState {
       {required double size, double spacing = 0}) {
     return Text(
       text,
-      style: GoogleFonts.inter(
+      style: _interStyle(
         fontSize: size,
         fontWeight: FontWeight.w900,
         color: _textPri,

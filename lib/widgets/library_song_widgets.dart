@@ -34,49 +34,14 @@ extension _LibrarySongWidgetsExtension on _MainScreenState {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Row(
-                    children: [
-                      Expanded(
-                          child: _buildGradientText(title,
-                              size: 34, spacing: -1.4)),
-                    ],
-                  ),
-                  const SizedBox(height: 8),
-                  Text(
-                    subtitle,
-                    style: GoogleFonts.inter(
-                      color: pageSubColor,
-                      fontSize: 13,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                  const SizedBox(height: 16),
-                  _buildLibrarySearchBar(
-                    colors,
+                  _buildLibraryChrome(
+                    colors: colors,
+                    title: title,
                     hintText: likedOnly
                         ? 'Search liked songs by title, artist, album...'
                         : 'Search songs by title, artist, album...',
-                  ),
-                  const SizedBox(height: 12),
-                  _buildLibraryModeRow(),
-                  const SizedBox(height: 12),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: [
-                      _LibraryInfoChip(label: countLabel, accent: colors[1]),
-                      _LibraryInfoChip(label: indexedLabel, accent: colors[2]),
-                      _LibraryInfoChip(
-                          label: '${_albums.length} $infoTitle',
-                          accent: colors[0]),
-                      if (_libraryQuery.trim().isNotEmpty)
-                        GestureDetector(
-                          onTap: () =>
-                              _librarySetState(() => _libraryQuery = ''),
-                          child: _LibraryInfoChip(
-                              label: 'Clear search Ã—', accent: _pink),
-                        ),
-                    ],
+                    countLabel: '$countLabel · $indexedLabel',
+                    showBack: true,
                   ),
                 ],
               ),
@@ -92,18 +57,18 @@ extension _LibrarySongWidgetsExtension on _MainScreenState {
                       likedOnly
                           ? 'Liked songs need an indexed library.'
                           : 'Song index is empty.',
-                      style: GoogleFonts.inter(
+                      style: _interStyle(
                           color: pageTitleColor, fontWeight: FontWeight.w900),
                     ),
                     const SizedBox(height: 8),
                     Text(
                       'Indexed songs: ${_libraryTrackIndex.length}',
-                      style: GoogleFonts.inter(
+                      style: _interStyle(
                           color: pageSubColor, fontWeight: FontWeight.w700),
                     ),
                     Text(
                       'Albums in library: ${_albums.length}',
-                      style: GoogleFonts.inter(
+                      style: _interStyle(
                           color: pageSubColor, fontWeight: FontWeight.w700),
                     ),
                     const SizedBox(height: 8),
@@ -111,7 +76,7 @@ extension _LibrarySongWidgetsExtension on _MainScreenState {
                       likedOnly
                           ? 'Like songs after they are indexed to see them here.'
                           : 'Open albums or run Library metadata scan to build the song list.',
-                      style: GoogleFonts.inter(
+                      style: _interStyle(
                           color: pageSubColor, fontWeight: FontWeight.w700),
                       textAlign: TextAlign.center,
                     ),
@@ -129,7 +94,7 @@ extension _LibrarySongWidgetsExtension on _MainScreenState {
                         ),
                         child: Text('Build Song Index',
                             style:
-                                GoogleFonts.inter(fontWeight: FontWeight.w900)),
+                                _interStyle(fontWeight: FontWeight.w900)),
                       ),
                   ],
                 ),
@@ -145,7 +110,7 @@ extension _LibrarySongWidgetsExtension on _MainScreenState {
                       likedOnly
                           ? 'No liked songs match that search.'
                           : 'No songs match that search.',
-                      style: GoogleFonts.inter(
+                      style: _interStyle(
                           color: pageTitleColor, fontWeight: FontWeight.w900),
                     ),
                     const SizedBox(height: 10),
@@ -153,7 +118,7 @@ extension _LibrarySongWidgetsExtension on _MainScreenState {
                       onPressed: () =>
                           _librarySetState(() => _libraryQuery = ''),
                       child: Text('Clear search',
-                          style: GoogleFonts.inter(
+                          style: _interStyle(
                               color: colors[1], fontWeight: FontWeight.w900)),
                     ),
                   ],
@@ -274,7 +239,7 @@ extension _LibrarySongWidgetsExtension on _MainScreenState {
                                       AnimatedDefaultTextStyle(
                                         duration:
                                             const Duration(milliseconds: 220),
-                                        style: GoogleFonts.inter(
+                                        style: _interStyle(
                                           fontSize: 15,
                                           fontWeight: FontWeight.w900,
                                           color: textColor,
@@ -290,7 +255,7 @@ extension _LibrarySongWidgetsExtension on _MainScreenState {
                                         artist.isNotEmpty ? artist : album,
                                         maxLines: 1,
                                         overflow: TextOverflow.ellipsis,
-                                        style: GoogleFonts.inter(
+                                        style: _interStyle(
                                             fontSize: 12,
                                             color: subColor,
                                             fontWeight: FontWeight.w700),
@@ -301,7 +266,7 @@ extension _LibrarySongWidgetsExtension on _MainScreenState {
                                 if (duration != null)
                                   Text(
                                     '${duration.inMinutes}:${(duration.inSeconds % 60).toString().padLeft(2, '0')}',
-                                    style: GoogleFonts.inter(
+                                    style: _interStyle(
                                         fontSize: 11,
                                         color: subColor,
                                         fontWeight: FontWeight.w700),
@@ -346,7 +311,7 @@ extension _LibrarySongWidgetsExtension on _MainScreenState {
                                               size: 18, color: _textPri),
                                           const SizedBox(width: 10),
                                           Text('Play Next',
-                                              style: GoogleFonts.inter(
+                                              style: _interStyle(
                                                   color: _textPri,
                                                   fontWeight: FontWeight.w700)),
                                         ],
@@ -360,7 +325,7 @@ extension _LibrarySongWidgetsExtension on _MainScreenState {
                                               size: 18, color: _textPri),
                                           const SizedBox(width: 10),
                                           Text('Add to Queue',
-                                              style: GoogleFonts.inter(
+                                              style: _interStyle(
                                                   color: _textPri,
                                                   fontWeight: FontWeight.w700)),
                                         ],

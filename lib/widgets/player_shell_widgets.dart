@@ -56,46 +56,71 @@ extension _PlayerShellWidgetsExtension on _MainScreenState {
     final bgColor = _isDarkMode ? _darkBg : _lightBg;
     final safeBottom = MediaQuery.of(context).padding.bottom;
 
-    return Scaffold(
+    final shell = Scaffold(
       backgroundColor: bgColor,
       extendBody: false,
+      // Keyboard insets belong to the sheets that own text fields. Resizing
+      // the shell pushed the mini player and the nav pills up instead.
+      resizeToAvoidBottomInset: false,
       body: Stack(
         children: [
           Positioned.fill(child: _NeonBlobBackground(isDarkMode: _isDarkMode)),
           SafeArea(
             bottom: false,
-            child: _viewingAlbum != null
-                ? _buildAlbumView()
-                : PageView.builder(
-                    controller: _pageController,
-                    physics: const BouncingScrollPhysics(),
-                    itemCount: 2,
-                    onPageChanged: (index) {
-                      debugPrint('PageView onPageChanged index=$index');
-                      _mainShellSetState(() {
-                        _navIndex = index;
-                        _viewingAlbum = null;
-                        _currentDynamicColors =
-                            List<Color>.from(_defaultDynamicColors);
-                      });
-                    },
-                    itemBuilder: (context, index) {
-                      switch (index) {
-                        case 0:
-                          return _KeepAlivePage(
-                            key: const PageStorageKey('home_keep_alive'),
-                            builder: (_) => buildHomeTab(),
-                          );
-                        case 1:
-                          return _KeepAlivePage(
-                            key: const PageStorageKey('library_keep_alive'),
-                            builder: (_) => buildLibraryTab(),
-                          );
-                        default:
-                          return const SizedBox.shrink();
-                      }
-                    },
+            child: Stack(
+              children: [
+                // The feed stays mounted behind the album page. It used to be
+                // swapped out, so coming back rebuilt it and replayed every
+                // entrance animation, which read as a cheap fade.
+                Positioned.fill(child: _shellPagerForShell()),
+                Positioned.fill(
+                  child: IgnorePointer(
+                    ignoring: _viewingAlbum == null,
+                    child: AnimatedSwitcher(
+                      duration: const Duration(milliseconds: 380),
+                      reverseDuration: const Duration(milliseconds: 320),
+                      switchInCurve: Curves.easeOutCubic,
+                      switchOutCurve: Curves.easeInCubic,
+                      layoutBuilder: (currentChild, previousChildren) => Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          ...previousChildren,
+                          if (currentChild != null) currentChild,
+                        ],
+                      ),
+                      transitionBuilder: _albumPageTransition,
+                      child: _viewingAlbum == null
+                          ? const SizedBox.shrink(key: ValueKey('album-none'))
+                          : DecoratedBox(
+                              key: const ValueKey('album-page'),
+                              decoration: BoxDecoration(
+                                // Opaque at every stop: the glow is the accent
+                                // blended into the background colour, not a
+                                // translucent layer over the feed.
+                                gradient: RadialGradient(
+                                  center: const Alignment(0, -0.9),
+                                  radius: 1.2,
+                                  colors: [
+                                    Color.alphaBlend(
+                                      (_isDarkMode
+                                              ? _neonPurple
+                                              : _neonMagenta)
+                                          .withOpacity(
+                                              _isDarkMode ? 0.22 : 0.14),
+                                      bgColor,
+                                    ),
+                                    bgColor,
+                                  ],
+                                  stops: const [0, 0.55],
+                                ),
+                              ),
+                              child: _buildAlbumView(),
+                            ),
+                    ),
                   ),
+                ),
+              ],
+            ),
           ),
           Positioned(
             bottom: 18 + safeBottom,
@@ -168,14 +193,14 @@ extension _PlayerShellWidgetsExtension on _MainScreenState {
               if (!shouldShowMiniPlayer) {
                 return const SizedBox.shrink();
               }
-              final track = _nowPlaying.track;
-              final trackKey = track == null ? 'mini-player' : track.id;
               return Positioned(
                 bottom: 88 + safeBottom,
                 left: 16,
                 right: 16,
                 child: FadeSlideIn(
-                  key: ValueKey('mini-$trackKey-$shouldShowMiniPlayer'),
+                  // One stable key: the bar must stay on screen and swap its
+                  // contents, not remount (which replayed the entrance).
+                  key: const ValueKey('mini-player'),
                   child: _PlayerFloatingBar(
                     player: _player,
                     onNext: () => _playNext(),
@@ -224,7 +249,7 @@ extension _PlayerShellWidgetsExtension on _MainScreenState {
                         Expanded(
                           child: Text(
                             message,
-                            style: GoogleFonts.inter(
+                            style: _interStyle(
                               color: _isDarkMode ? _textPri : _lightText,
                               fontSize: 13,
                               fontWeight: FontWeight.w700,
@@ -239,6 +264,88 @@ extension _PlayerShellWidgetsExtension on _MainScreenState {
             },
           ),
         ],
+      ),
+    );
+
+    // Inside an album, back returns to the feed instead of leaving the app.
+    // The album page is a body swap rather than a route, so the system back
+    // used to pop the root route and exit.
+    return PopScope(
+      canPop: _viewingAlbum == null,
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) return;
+        if (_viewingAlbum != null) _closeAlbum();
+      },
+      child: shell,
+    );
+  }
+
+  /// The feed while an album is open: frozen.
+  ///
+  /// Every play tap rebuilds the shell, and re-building the library behind the
+  /// album page (113 albums, shelves, artist index) cost a measured 246 ms
+  /// frame. Returning the same widget instance makes Flutter skip that subtree
+  /// entirely; when the album closes it is rebuilt once, in place, so scroll
+  /// position and entrance-animation state survive.
+  Widget _shellPagerForShell() {
+    if (_viewingAlbum == null) {
+      _frozenPager = null;
+      return _buildShellPager();
+    }
+    return _frozenPager ??= _buildShellPager();
+  }
+
+  Widget _buildShellPager() {
+    return PageView.builder(
+      controller: _pageController,
+      physics: const BouncingScrollPhysics(),
+      itemCount: 2,
+      onPageChanged: (index) {
+        debugPrint('PageView onPageChanged index=$index');
+        _mainShellSetState(() {
+          _navIndex = index;
+          _viewingAlbum = null;
+          _currentDynamicColors = List<Color>.from(_defaultDynamicColors);
+        });
+      },
+      itemBuilder: (context, index) {
+        switch (index) {
+          case 0:
+            return _KeepAlivePage(
+              key: const PageStorageKey('home_keep_alive'),
+              builder: (_) => buildHomeTab(),
+            );
+          case 1:
+            return _KeepAlivePage(
+              key: const PageStorageKey('library_keep_alive'),
+              builder: (_) => buildLibraryTab(),
+            );
+          default:
+            return const SizedBox.shrink();
+        }
+      },
+    );
+  }
+
+  /// Album pages rise over the feed: a short slide, a hair of scale and a fade
+  /// on one ease-out curve, reversed on the way back.
+  Widget _albumPageTransition(Widget child, Animation<double> animation) {
+    final curved = CurvedAnimation(
+      parent: animation,
+      curve: Curves.easeOutQuint,
+      reverseCurve: Curves.easeInCubic,
+    );
+    return FadeTransition(
+      opacity: curved,
+      child: SlideTransition(
+        position: Tween<Offset>(
+          begin: const Offset(0, 0.055),
+          end: Offset.zero,
+        ).animate(curved),
+        child: ScaleTransition(
+          scale: Tween<double>(begin: 0.982, end: 1).animate(curved),
+          child: child,
+        ),
       ),
     );
   }
@@ -365,7 +472,7 @@ extension _PlayerShellWidgetsExtension on _MainScreenState {
                   children: [
                     Text(
                       title,
-                      style: GoogleFonts.inter(
+                      style: _interStyle(
                         color: _isDarkMode ? _textPri : _lightText,
                         fontSize: 16,
                         fontWeight: FontWeight.w900,
@@ -374,7 +481,7 @@ extension _PlayerShellWidgetsExtension on _MainScreenState {
                     const SizedBox(height: 6),
                     Text(
                       subtitle,
-                      style: GoogleFonts.inter(
+                      style: _interStyle(
                         color: subTextColor,
                         fontSize: 13,
                         height: 1.4,
@@ -399,7 +506,7 @@ extension _PlayerShellWidgetsExtension on _MainScreenState {
         Text(
           'Choose where your music comes from.',
           textAlign: TextAlign.center,
-          style: GoogleFonts.inter(
+          style: _interStyle(
             color: subTextColor,
             fontSize: compact ? 13 : 14,
             height: 1.5,
@@ -445,7 +552,7 @@ extension _PlayerShellWidgetsExtension on _MainScreenState {
                     Expanded(
                       child: Text(
                         message,
-                        style: GoogleFonts.inter(
+                        style: _interStyle(
                           color: _isDarkMode ? _textPri : _lightText,
                           fontSize: 12.5,
                           fontWeight: FontWeight.w700,
@@ -464,7 +571,7 @@ extension _PlayerShellWidgetsExtension on _MainScreenState {
                         ? 'Google login is only needed for Drive.'
                         : 'Drive is connected. Local files still work too.',
                     textAlign: TextAlign.center,
-                    style: GoogleFonts.inter(
+                    style: _interStyle(
                       color: subTextColor.withOpacity(0.9),
                       fontSize: 12,
                       fontWeight: FontWeight.w500,
@@ -497,7 +604,7 @@ extension _PlayerShellWidgetsExtension on _MainScreenState {
                   Text(
                     'Nothing playing',
                     textAlign: TextAlign.center,
-                    style: GoogleFonts.inter(
+                    style: _interStyle(
                       color: textColor,
                       fontSize: 24,
                       fontWeight: FontWeight.w900,
@@ -507,7 +614,7 @@ extension _PlayerShellWidgetsExtension on _MainScreenState {
                   Text(
                     'Pick something from Home or Library',
                     textAlign: TextAlign.center,
-                    style: GoogleFonts.inter(
+                    style: _interStyle(
                       color: subTextColor,
                       fontSize: 14,
                       fontWeight: FontWeight.w700,
@@ -522,8 +629,15 @@ extension _PlayerShellWidgetsExtension on _MainScreenState {
 
         final trackId = DriveUtils.effectiveId(track) ?? '';
         final record = trackId.isEmpty ? null : _libraryTrackIndex[trackId];
-        final albumName =
-            ((record?['album'] ?? record?['albumName'] ?? '')).trim();
+        // The record's stored name can be a stale or technical folder label
+        // ("cache"), so prefer the album's resolved title, which already
+        // honours a metadata override.
+        final albumRecord = _albumById(record?['albumId'] ?? '');
+        final resolvedAlbumName =
+            albumRecord == null ? '' : _resolvedAlbumTitle(albumRecord).trim();
+        final albumName = resolvedAlbumName.isNotEmpty
+            ? resolvedAlbumName
+            : ((record?['album'] ?? record?['albumName'] ?? '')).trim();
 
         return _FullScreenPlayerSheet(
           player: _player,
@@ -534,6 +648,7 @@ extension _PlayerShellWidgetsExtension on _MainScreenState {
           onClearUpcomingQueue: _clearUpcomingQueue,
           isDarkMode: _isDarkMode,
           albumName: albumName,
+          coverForTrack: _queueCoverForTrack,
           isLiked: _isTrackLiked(track),
           onToggleLiked: () => _toggleLikedTrack(track),
           knownTrackDurationsMs: _knownTrackDurationsMs,

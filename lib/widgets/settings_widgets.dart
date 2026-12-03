@@ -47,7 +47,7 @@ extension _SettingsWidgetsExtension on _MainScreenState {
             return BackdropFilter(
               filter: ImageFilter.blur(sigmaX: 34, sigmaY: 34),
               child: Container(
-                height: MediaQuery.of(sheetContext).size.height * 0.90,
+                height: MediaQuery.of(sheetContext).size.height * 0.84,
                 decoration: BoxDecoration(
                   border: Border(
                     top: BorderSide(
@@ -90,7 +90,7 @@ extension _SettingsWidgetsExtension on _MainScreenState {
                             const Spacer(),
                             Text(
                               'Settings',
-                              style: GoogleFonts.inter(
+                              style: _interStyle(
                                 fontSize: 16,
                                 fontWeight: FontWeight.w900,
                                 color: _isDarkMode ? _textPri : _lightText,
@@ -109,7 +109,7 @@ extension _SettingsWidgetsExtension on _MainScreenState {
                             Text(
                               'Everything grouped by what it touches. '
                               'Start with Account, then Library.',
-                              style: GoogleFonts.inter(
+                              style: _interStyle(
                                 color: _isDarkMode ? _textSub : _lightSubtext,
                                 fontSize: 12.5,
                                 fontWeight: FontWeight.w600,
@@ -178,83 +178,47 @@ extension _SettingsWidgetsExtension on _MainScreenState {
                                     children: [
                                       Text(
                                         _metadataStatusLabel(),
-                                        style: GoogleFonts.inter(
+                                        maxLines: 2,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: _interStyle(
                                           color: _metadataEndedBadly
                                               ? Colors.redAccent
                                               : _isDarkMode
                                                   ? _textPri
                                                   : _lightText,
-                                          fontSize: 13,
-                                          fontWeight: FontWeight.w800,
-                                          height: 1.35,
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.w700,
+                                          height: 1.3,
                                         ),
                                       ),
-                                      const SizedBox(height: 10),
-                                      ClipRRect(
-                                        borderRadius:
-                                            BorderRadius.circular(10),
-                                        child: LinearProgressIndicator(
-                                          value: progress,
-                                          minHeight: 5,
-                                          backgroundColor: _isDarkMode
-                                              ? Colors.white.withOpacity(0.14)
-                                              : Colors.black.withOpacity(0.08),
-                                          valueColor:
-                                              AlwaysStoppedAnimation<Color>(
-                                                  accent),
-                                        ),
-                                      ),
-                                      const SizedBox(height: 10),
-                                      Row(
-                                        children: [
-                                          _MetadataStat(
-                                              label: 'Fast',
-                                              value: _metadataFast),
-                                          _MetadataStat(
-                                              label: 'Deep',
-                                              value: _metadataDeep,
-                                              isDarkMode: _isDarkMode),
-                                          _MetadataStat(
-                                              label: 'Failed',
-                                              value: _metadataFailed,
-                                              isDarkMode: _isDarkMode),
-                                        ],
-                                      ),
-                                      if (_metadataRate.isNotEmpty ||
-                                          _metadataCollectMs > 0)
-                                        Padding(
-                                          padding:
-                                              const EdgeInsets.only(top: 8),
-                                          child: Text(
-                                            [
-                                              if (_metadataRate.isNotEmpty)
-                                                '$_metadataRate tracks/min',
-                                              if (_metadataCoverMs > 0)
-                                                'covers $_metadataCoverMs ms/album',
-                                              if (_metadataListingsCached > 0 ||
-                                                  _metadataListingsFetched > 0)
-                                                '$_metadataListingsCached cached / $_metadataListingsFetched fetched',
-                                              if (_metadataCollectMs > 0)
-                                                'collect $_metadataCollectMs ms',
-                                            ].join(' • '),
-                                            style: GoogleFonts.inter(
-                                              color: _isDarkMode
-                                                  ? _textSub
-                                                  : _lightText.withValues(
-                                                      alpha: 0.75),
-                                              fontSize: 11,
-                                              fontWeight: FontWeight.w700,
-                                              height: 1.4,
-                                            ),
+                                      if (_loadingMetadata) ...[
+                                        const SizedBox(height: 6),
+                                        ClipRRect(
+                                          borderRadius:
+                                              BorderRadius.circular(6),
+                                          child: LinearProgressIndicator(
+                                            value: progress,
+                                            minHeight: 3,
+                                            backgroundColor: _isDarkMode
+                                                ? Colors.white
+                                                    .withOpacity(0.14)
+                                                : Colors.black
+                                                    .withOpacity(0.08),
+                                            valueColor:
+                                                AlwaysStoppedAnimation<Color>(
+                                                    accent),
                                           ),
                                         ),
+                                      ],
                                     ],
                                   ),
                                 ),
                                 _SettingsPrimaryButton(
                                   label: _loadingMetadata
                                       ? 'Cancel metadata scan'
-                                      : 'Scan whole library',
+                                      : _metadataPhase == 'Paused'
+                                          ? 'Resume scan'
+                                          : 'Scan whole library',
                                   icon: _loadingMetadata
                                       ? Icons.stop_rounded
                                       : Icons.sync_rounded,
@@ -269,6 +233,15 @@ extension _SettingsWidgetsExtension on _MainScreenState {
                                     }
                                     setSheetState(() {});
                                   },
+                                ),
+                                _SettingsActionRow(
+                                  icon: Icons.library_music_rounded,
+                                  title: 'Discogs token',
+                                  subtitle:
+                                      'Needed for Discogs metadata and covers: without it Discogs returns no artwork.',
+                                  accent: accent,
+                                  isDarkMode: _isDarkMode,
+                                  onTap: _showDiscogsTokenDialog,
                                 ),
                                 _SettingsActionRow(
                                   icon: Icons.album_rounded,
@@ -631,7 +604,7 @@ class _SettingsGroupState extends State<_SettingsGroup> {
                         children: [
                           Text(
                             widget.title,
-                            style: GoogleFonts.inter(
+                            style: _interStyle(
                               color: textColor,
                               fontSize: 14,
                               fontWeight: FontWeight.w900,
@@ -645,7 +618,7 @@ class _SettingsGroupState extends State<_SettingsGroup> {
                                 widget.subtitle!,
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
-                                style: GoogleFonts.inter(
+                                style: _interStyle(
                                   color: subColor,
                                   fontSize: 11.5,
                                   fontWeight: FontWeight.w600,

@@ -28,19 +28,30 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:musix/models/track_metadata.dart';
 import 'state/now_playing.dart';
 import 'services/drive_crawler.dart';
+import 'services/playback_checkpoint.dart';
+import 'services/discogs_client.dart';
+import 'services/musicbrainz_client.dart';
+import 'services/track_override_store.dart';
 import 'services/google_auth_client.dart';
 import 'services/drive_audio_source.dart';
 import 'services/infame_audio_handler.dart';
 import 'widgets/glassy_container.dart';
+import 'widgets/cover_picker_sheet.dart';
+import 'widgets/release_picker_sheet.dart';
+import 'utils/folder_name_parser.dart';
+import 'package:flutter/scheduler.dart';
 
 part 'services/drive_utils.dart';
 part 'services/track_audio_cache.dart';
+part 'services/artist_image_cache.dart';
+part 'services/artist_override_store.dart';
 part 'services/metadata_service.dart';
 part 'services/local_file_source.dart';
 part 'screens/home_tab.dart';
 part 'screens/library_tab.dart';
 part 'screens/drive_tab.dart';
 part 'widgets/library_widgets.dart';
+part 'widgets/library_home_widgets.dart';
 part 'widgets/liked_widgets.dart';
 part 'widgets/library_artist_widgets.dart';
 part 'widgets/library_song_widgets.dart';
@@ -117,7 +128,35 @@ Future<void> main() async {
   }());
   debugPrint(
       'Perf Startup mainToRunApp=${_startupBootStopwatch.elapsedMilliseconds}');
+  _startFrameProbe();
   runApp(const MusixApp());
+}
+
+// ── Timing probes ───────────────────────────────────────────────────────────
+// Logged to logcat so a stutter can be attributed instead of guessed at: a slow
+// `build` is Dart work on the UI thread, a slow `raster` is the pipeline/GPU.
+int _slowFrameCount = 0;
+int _worstBuildUs = 0;
+int _worstRasterUs = 0;
+
+void _startFrameProbe() {
+  SchedulerBinding.instance.addTimingsCallback((timings) {
+    for (final timing in timings) {
+      final buildUs = timing.buildDuration.inMicroseconds;
+      final rasterUs = timing.rasterDuration.inMicroseconds;
+      if (buildUs > _worstBuildUs) _worstBuildUs = buildUs;
+      if (rasterUs > _worstRasterUs) _worstRasterUs = rasterUs;
+      if (buildUs > 24000 || rasterUs > 24000) {
+        _slowFrameCount++;
+        if (_slowFrameCount % 4 == 1) {
+          debugPrint('[Perf] slow frame #$_slowFrameCount '
+              'build=${buildUs ~/ 1000}ms raster=${rasterUs ~/ 1000}ms '
+              'worstBuild=${_worstBuildUs ~/ 1000}ms '
+              'worstRaster=${_worstRasterUs ~/ 1000}ms');
+        }
+      }
+    }
+  });
 }
 
 InfameAudioHandler? _infameAudioHandlerInstance;
@@ -216,8 +255,11 @@ const _libraryBrainPrefsKey = 'musix_library_brain_v1';
 const _playHistoryPrefsKey = 'musix_play_history_v1';
 const _lastPlayedPrefsKey = 'musix_last_played_v1';
 const _likedTracksPrefsKey = 'musix_liked_tracks_v1';
-const _artistImageCachePrefsKey = 'musix_artist_image_cache_v1';
-const _artistImageFailurePrefsKey = 'musix_artist_image_failures_v1';
+// v2: artist photos come from Deezer now. The old TheAudioDB URLs and the
+// 12-hour failure cooldowns recorded against it are dead weight, so both caches
+// start clean instead of keeping 89 artists suppressed until the cooldown ends.
+const _artistImageCachePrefsKey = 'musix_artist_image_cache_v2';
+const _artistImageFailurePrefsKey = 'musix_artist_image_failures_v2';
 
 const glassModePerformance = 'performance';
 const _glassModeBalanced = 'balanced';
@@ -237,6 +279,8 @@ final ValueNotifier<String> glassModeNotifier =
 // already cached locally. Keep UI decoding capped to a sensible cover size.
 const int _coverThumbDecodeSize = 320;
 const int _coverLargeDecodeSize = 900;
+// Home/library tiles are ~140 dp, which is 420 px at 3x; 320 was soft.
+const int _coverTileDecodeSize = 640;
 const String _failedCoverSourcesPrefsKey = 'failed_cover_sources';
 
 final Set<String> _failedCoverSources = <String>{};
@@ -489,8 +533,24 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
   final TextEditingController _searchSearchController = TextEditingController();
   final Map<String, String> _librarySearchTextCache = {};
   String _librarySortMode = 'az';
-  bool _libraryGridMode = true;
-  String _libraryViewMode = 'albums';
+  bool _libraryGridMode = false;
+  String _libraryViewMode = 'home';
+  Map<String, int> _cachedLibraryArtistAlbumCounts = const {};
+  Map<String, ({String artist, String title})>? _libraryAlbumIndexCache;
+  String _libraryAlbumIndexCacheKey = '';
+  bool _librarySearchOpen = false;
+  // Last Play/Shuffle tap, so a double tap cannot start two album loads.
+  DateTime? _albumPlayTapAt;
+  // The feed's widget tree while an album is open, reused across rebuilds.
+  Widget? _frozenPager;
+  // Set while a track is being loaded, so a second tap on the same track is
+  // treated as a double tap instead of cancelling the load it just started.
+  bool _playInFlight = false;
+  String _playInFlightKey = '';
+  DateTime? _playInFlightSince;
+  // Liked songs, Artists and Songs are pushed routes now, so they need their
+  // own rebuild signal instead of the library tab's setState.
+  final ValueNotifier<int> _libraryUiVersion = ValueNotifier<int>(0);
   int _homeBrowseCacheVersion = 0;
   int _libraryBrowseCacheVersion = 0;
   String _cachedHomeListKey = '';
@@ -548,6 +608,9 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
       Duration(milliseconds: 120);
   String _metadataPhase = 'Idle';
   String _metadataError = '';
+  Timer? _playbackCheckpointTimer;
+  String _lastCheckpointTrackId = '';
+  Duration _lastCheckpointPosition = Duration.zero;
 
   void _updateMetadataProgressUi({bool force = false}) {
     if (!mounted) return;
@@ -753,6 +816,10 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
       await _loadCachedMetadata();
       await Future<void>.delayed(Duration.zero);
       await _loadLibraryBrainAndHistory();
+      await _loadMetadataOverrides();
+      await TrackOverrideStore.load();
+      await ArtistOverrideStore.load();
+      DriveUtils.trackArtistFallback = _albumArtistForTrackId;
       await Future<void>.delayed(Duration.zero);
       await _loadKnownTrackDurations();
       await Future<void>.delayed(Duration.zero);
@@ -774,6 +841,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
       await Future<void>.delayed(const Duration(milliseconds: 180));
       await _requestForegroundMetadataPermissions();
       _initForegroundMetadataService();
+      unawaited(_restorePlaybackCheckpoint());
     } finally {
       debugPrint(
           'Startup deferredLoad done elapsedMs=${stopwatch.elapsedMilliseconds}');
@@ -891,6 +959,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     _playerStateSub = _player.playerStateStream.listen((_) {
       _maybeAutoAdvanceAfterPlaybackStop();
       _syncAudioServicePlaybackState();
+      _syncPlaybackCheckpointTimer();
     });
     _playbackEventSub = _player.playbackEventStream.listen((event) {
       _maybeAutoAdvanceFromPlaybackEvent(event);
@@ -921,6 +990,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     DriveAudioSource.onEndReached = null;
     _stopMetadataProgressPolling();
     _pendingAlbumCoverFlushTimer?.cancel();
+    _playbackCheckpointTimer?.cancel();
     _stopPlaybackEndWatchdog();
     _playingSub?.cancel();
     _processingStateSub?.cancel();
@@ -938,6 +1008,10 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    // Save before Android can take the process away, not after.
+    if (state != AppLifecycleState.resumed) {
+      _savePlaybackCheckpoint(force: true);
+    }
     if (state == AppLifecycleState.detached) {
       unawaited(_shutdownPlaybackService());
     }
@@ -1162,14 +1236,9 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
             ? savedAccentMode
             : _accentModePink;
 
-        final savedLibraryViewMode =
-            (data['libraryViewMode'] ?? 'albums').toString();
-        _libraryViewMode = (savedLibraryViewMode == 'albums' ||
-                savedLibraryViewMode == 'songs' ||
-                savedLibraryViewMode == 'artists' ||
-                savedLibraryViewMode == 'liked')
-            ? savedLibraryViewMode
-            : 'albums';
+        // The library is a single "For you" feed now; sections are pushed
+        // routes, so whatever section an older build saved starts at home.
+        _libraryViewMode = 'home';
       });
     } catch (_) {}
   }
@@ -1229,6 +1298,19 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     return _normalizeArtistText(artistName).toLowerCase();
   }
 
+  /// Photo the UI should show for an artist: a hand-picked one wins, then the
+  /// cached Deezer photo, then nothing (the avatar draws a monogram instead).
+  String? _artistPhotoFor(String artistName) {
+    final key = _normalizedArtistKey(artistName);
+    if (key.isNotEmpty) {
+      final chosen = ArtistOverrideStore.photoForKey(key);
+      if (chosen.isNotEmpty) return chosen;
+    }
+    final cached =
+        (_artistImageCache[_artistImageCacheKey(artistName)] ?? '').trim();
+    return cached.isEmpty ? null : cached;
+  }
+
   bool _isBadArtistName(String value) {
     final text = _normalizeArtistText(value);
     if (text.isEmpty) return true;
@@ -1274,7 +1356,11 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
       return albumCandidate;
     }
 
-    final folderGuess = _artistAlbumFromFolder(albumName ?? '')['artist'] ?? '';
+    final folderGuess = _artistAlbumFromFolder(
+      albumName ?? '',
+      tagArtist: albumArtist ?? '',
+    )['artist'] ??
+        '';
     if (folderGuess.isNotEmpty && !_isBadArtistName(folderGuess)) {
       final cleaned = _stripFeaturedArtistSuffix(folderGuess);
       if (cleaned.isNotEmpty && !_isBadArtistName(cleaned)) return cleaned;
@@ -1396,11 +1482,18 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     return until > DateTime.now().millisecondsSinceEpoch;
   }
 
-  void _markArtistImageLookupFailed(String artistName) {
+  void _markArtistImageLookupFailed(String artistName,
+      {bool retrySoon = false}) {
     final key = _artistImageCacheKey(artistName);
     if (key.isEmpty) return;
+    // "No such artist" is worth remembering for a while; a rate limit or a
+    // dropped connection is not, or one bad burst leaves the whole list blank
+    // for twelve hours.
+    final cooldown = retrySoon
+        ? const Duration(minutes: 2)
+        : const Duration(hours: 12);
     _artistImageFailureCooldown[key] =
-        DateTime.now().add(const Duration(hours: 12)).millisecondsSinceEpoch;
+        DateTime.now().add(cooldown).millisecondsSinceEpoch;
   }
 
   void _markArtistImageLookupSucceeded(String artistName, String imageUrl) {
@@ -1410,89 +1503,183 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     _artistImageFailureCooldown.remove(key);
   }
 
-  Future<String?> _fetchArtistImageUrl(String artistName) async {
-    final trimmed = _normalizeArtistText(artistName);
-    if (trimmed.isEmpty || _isBadArtistName(trimmed)) return null;
-
-    final query = Uri.encodeComponent(trimmed);
-    final uris = <Uri>[
-      Uri.parse(
-        'https://www.theaudiodb.com/api/v2/json/search/artist/$query',
-      ),
-      Uri.parse(
-        'https://www.theaudiodb.com/api/v1/json/2/search.php?s=$query',
-      ),
-    ];
-
-    String? chooseUrl(Map item) {
-      final candidates = [
-        item['strArtistThumb'],
-        item['strArtistLogo'],
-        item['strArtistCutOut'],
-        item['strArtistWideThumb'],
-        item['strArtistBanner'],
-        item['strArtistFanart1'],
-      ];
-      for (final candidate in candidates) {
-        final value = candidate?.toString().trim() ?? '';
-        if (value.isNotEmpty) return value;
-      }
-      return null;
-    }
-
-    for (final uri in uris) {
-      try {
-        final response =
-            await http.get(uri).timeout(const Duration(seconds: 8));
-        if (response.statusCode != 200) continue;
-
-        final decoded = json.decode(response.body);
-        if (decoded is! Map) continue;
-
-        final data = decoded['data'] ?? decoded['artists'];
-        if (data is! List || data.isEmpty) continue;
-
-        for (final item in data) {
-          if (item is! Map) continue;
-          final imageUrl = chooseUrl(item);
-          if (imageUrl != null && imageUrl.isNotEmpty) return imageUrl;
-        }
-      } catch (_) {
-        continue;
-      }
-    }
-
-    return null;
+  // Deezer normalisation: lowercase, punctuation collapsed to spaces, and a
+  // leading "the" dropped so "The Roots" and "Roots" compare equal.
+  String _artistPhotoMatchKey(String value) {
+    final cleaned = _normalizeArtistText(value)
+        .toLowerCase()
+        .replaceAll(RegExp(r'[^a-z0-9]+'), ' ')
+        .trim();
+    if (cleaned.startsWith('the ')) return cleaned.substring(4).trim();
+    return cleaned;
   }
 
-  Future<void> _ensureArtistImageCached(String artistName) async {
+  // Only an exact name match, or the same words in a different order, is
+  // accepted. A loose "contains" match is how you end up with a tribute band
+  // as the photo for Nirvana.
+  double _artistPhotoNameScore(String wanted, String candidate) {
+    if (wanted.isEmpty || candidate.isEmpty) return 0;
+    if (wanted == candidate) return 1;
+    final a = wanted.split(' ').where((part) => part.isNotEmpty).toSet();
+    final b = candidate.split(' ').where((part) => part.isNotEmpty).toSet();
+    if (a.isEmpty || b.isEmpty) return 0;
+    if (a.length == b.length && a.containsAll(b)) return 0.95;
+    return 0;
+  }
+
+  // Deezer's public catalogue needs no key and carries real press photos
+  // (picture_big is 500x500). TheAudioDB's free test key is gone — its v1
+  // endpoint answers "Not found" for everything and v2 demands a paid key — so
+  // it is not used here any more.
+  DateTime _lastArtistApiCallAt = DateTime.fromMillisecondsSinceEpoch(0);
+
+  /// Deezer allows roughly 50 requests per 5 seconds per IP. The list can build
+  /// dozens of rows at once, so calls are spaced out rather than fired together.
+  Future<void> _waitForArtistApiSlot() async {
+    const minGap = Duration(milliseconds: 320);
+    final elapsed = DateTime.now().difference(_lastArtistApiCallAt);
+    if (elapsed < minGap) {
+      await Future<void>.delayed(minGap - elapsed);
+    }
+    _lastArtistApiCallAt = DateTime.now();
+  }
+
+  Future<({String? url, bool retrySoon})> _fetchArtistImageUrl(
+      String artistName) async {
+    final trimmed = _normalizeArtistText(artistName);
+    if (trimmed.isEmpty || _isBadArtistName(trimmed)) {
+      return (url: null, retrySoon: false);
+    }
+
+    final uri = Uri.parse(
+      'https://api.deezer.com/search/artist'
+      '?q=${Uri.encodeComponent(trimmed)}&limit=10',
+    );
+
+    try {
+      await _waitForArtistApiSlot();
+      final response = await http
+          .get(uri, headers: const {'User-Agent': 'InfameApp/1.0'})
+          .timeout(const Duration(seconds: 8));
+      if (response.statusCode == 429) {
+        return (url: null, retrySoon: true);
+      }
+      if (response.statusCode != 200) return (url: null, retrySoon: false);
+
+      final decoded = json.decode(response.body);
+      if (decoded is! Map) return (url: null, retrySoon: false);
+      // Deezer reports quota problems in the body while still answering 200;
+      // treating that as "artist not found" is what blanked half the list.
+      if (decoded['error'] != null) {
+        return (url: null, retrySoon: true);
+      }
+      final data = decoded['data'];
+      if (data is! List || data.isEmpty) {
+        return (url: null, retrySoon: false);
+      }
+
+      final wanted = _artistPhotoMatchKey(trimmed);
+      Map<Object?, Object?>? best;
+      var bestScore = 0.0;
+      var bestFans = -1;
+      for (final item in data) {
+        if (item is! Map) continue;
+        final name = (item['name'] ?? '').toString();
+        final score = _artistPhotoNameScore(wanted, _artistPhotoMatchKey(name));
+        if (score <= 0) continue;
+        final fans = int.tryParse('${item['nb_fan'] ?? 0}') ?? 0;
+        if (score > bestScore || (score == bestScore && fans > bestFans)) {
+          best = Map<Object?, Object?>.from(item);
+          bestScore = score;
+          bestFans = fans;
+        }
+      }
+      if (best == null || bestScore < 0.95) {
+        return (url: null, retrySoon: false);
+      }
+
+      for (final key in const [
+        'picture_big',
+        'picture_medium',
+        'picture_xl',
+      ]) {
+        final value = (best[key] ?? '').toString().trim();
+        if (value.isNotEmpty) return (url: value, retrySoon: false);
+      }
+      return (url: null, retrySoon: false);
+    } catch (_) {
+      return (url: null, retrySoon: true);
+    }
+  }
+
+  Future<String?> _cacheArtistPhotoOnDisk(
+      String cacheKey, String imageUrl) async {
+    try {
+      final response = await http
+          .get(Uri.parse(imageUrl),
+              headers: const {'User-Agent': 'InfameApp/1.0'})
+          .timeout(const Duration(seconds: 10));
+      if (response.statusCode != 200 || response.bodyBytes.isEmpty) return null;
+      return ArtistPhotoStore.instance.put(cacheKey, response.bodyBytes);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Resolves an artist photo and returns the local (or remote) source, so a
+  /// pushed artist screen can swap its album-cover placeholder for the real
+  /// photo once the lookup finishes.
+  Future<String?> _ensureArtistImageCached(String artistName) async {
     final normalized = _normalizeArtistText(artistName);
-    if (normalized.isEmpty || _isBadArtistName(normalized)) return;
+    if (normalized.isEmpty || _isBadArtistName(normalized)) return null;
 
     final cacheKey = _artistImageCacheKey(normalized);
-    if (cacheKey.isEmpty) return;
-    if (_artistImageCache.containsKey(cacheKey)) return;
-    if (_artistImageFetchInFlight.contains(cacheKey)) return;
-    if (_artistImageLookupOnCooldown(normalized)) return;
+    if (cacheKey.isEmpty) return null;
+
+    final chosen = ArtistOverrideStore.photoForKey(_normalizedArtistKey(normalized));
+    if (chosen.isNotEmpty) return chosen;
+
+    final cached = (_artistImageCache[cacheKey] ?? '').trim();
+    if (cached.isNotEmpty) return cached;
+    if (_artistImageFetchInFlight.contains(cacheKey)) return null;
+    if (_artistImageLookupOnCooldown(normalized)) return null;
+    // Scrolling the artist list must not open a request per row.
+    if (_artistImageFetchInFlight.length >= 2) return null;
+
+    // A photo downloaded on an earlier run beats the network.
+    final stored = await ArtistPhotoStore.instance.getPath(cacheKey);
+    if (stored != null && stored.isNotEmpty) {
+      if (mounted) {
+        setState(() => _markArtistImageLookupSucceeded(normalized, stored));
+        unawaited(_saveArtistImageCache());
+      }
+      return stored;
+    }
 
     _artistImageFetchInFlight.add(cacheKey);
     try {
-      final imageUrl = await _fetchArtistImageUrl(normalized);
-      if (!mounted) return;
+      final result = await _fetchArtistImageUrl(normalized);
+      final imageUrl = result.url;
+      if (!mounted) return imageUrl;
+      if (imageUrl == null || imageUrl.isEmpty) {
+        setState(() =>
+            _markArtistImageLookupFailed(normalized, retrySoon: result.retrySoon));
+        unawaited(_saveArtistImageCache());
+        return null;
+      }
 
-      setState(() {
-        if (imageUrl != null && imageUrl.isNotEmpty) {
-          _markArtistImageLookupSucceeded(normalized, imageUrl);
-        } else {
-          _markArtistImageLookupFailed(normalized);
-        }
-      });
-      await _saveArtistImageCache();
+      final localPath = await _cacheArtistPhotoOnDisk(cacheKey, imageUrl);
+      final value = (localPath ?? imageUrl).trim();
+      if (!mounted || value.isEmpty) return null;
+      setState(() => _markArtistImageLookupSucceeded(normalized, value));
+      unawaited(_saveArtistImageCache());
+      return value;
     } catch (_) {
       if (mounted) {
         setState(() => _markArtistImageLookupFailed(normalized));
-        await _saveArtistImageCache();
+        unawaited(_saveArtistImageCache());
       }
+      return null;
     } finally {
       _artistImageFetchInFlight.remove(cacheKey);
     }
@@ -1500,7 +1687,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
 
   void _queueArtistImagePrefetch() {
     if (_artistImagePrefetchRunning) return;
-    if (_libraryTrackIndex.isEmpty) return;
+    if (_albums.isEmpty && _libraryTrackIndex.isEmpty) return;
     _artistImagePrefetchRunning = true;
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -1514,7 +1701,19 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
 
   Future<void> _prefetchArtistImages() async {
     try {
-      final artists = _canonicalArtistNamesFromLibrary();
+      // The album index knows every artist in the library; the track index only
+      // knows the albums that have been opened, which used to leave most of the
+      // Artists list without a photo.
+      final names = <String>{
+        ..._canonicalArtistNamesFromLibrary(),
+        ..._albumArtistTitleIndex().values.map((entry) => entry.artist),
+      };
+      final artists = names
+          .map(_normalizeArtistText)
+          .where((artist) => artist.isNotEmpty && !_isBadArtistName(artist))
+          .toList()
+        ..sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
+
       final missing = artists
           .where((artist) {
             final key = _artistImageCacheKey(artist);
@@ -1528,7 +1727,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
       for (final artist in missing) {
         if (!mounted) break;
         await _ensureArtistImageCached(artist);
-        await Future<void>.delayed(const Duration(milliseconds: 180));
+        await Future<void>.delayed(const Duration(milliseconds: 400));
       }
     } finally {
       _artistImagePrefetchRunning = false;
@@ -1933,6 +2132,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     final normalizedKey =
         _albumCacheKey(albumKey, source: 'album_track_records');
     if (normalizedKey.isEmpty) return const <Map<String, String>>[];
+    final albumArtist = _albumArtistForAlbumKey(normalizedKey);
     return _libraryTrackIndex.values
         .where((record) {
           final id = (record['albumId'] ?? record['albumKey'] ?? '').trim();
@@ -1941,7 +2141,17 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
               _albumCacheKey(id, source: 'album_track_record_id') ==
                   normalizedKey;
         })
-        .map((record) => Map<String, String>.from(record))
+        .map((record) {
+          final copy = Map<String, String>.from(record);
+          final merged = TrackOverrideStore.merge(
+              (copy['id'] ?? '').trim(), copy);
+          final artist = (merged['artist'] ?? '').trim();
+          if (albumArtist.isNotEmpty && !_isUsableArtist(artist)) {
+            merged['artist'] = albumArtist;
+            merged['albumArtist'] = albumArtist;
+          }
+          return merged;
+        })
         .toList(growable: false);
   }
 
@@ -2001,6 +2211,10 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
 
   String _resolvedAlbumTitle(Map<String, String> album) {
     final key = _albumCacheKey(album, source: 'album_title');
+    // A source the user chose by hand outranks tags and folder guesses.
+    final overrideTitle =
+        (_overrideForAlbum(album)['title'] ?? '').trim();
+    if (overrideTitle.isNotEmpty) return overrideTitle;
     final brain = _brainForAlbum(album);
     final tracks = _tracksForAlbumKey(key);
     final records = _trackRecordsForAlbumKey(key);
@@ -2054,6 +2268,9 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
 
   String _resolvedAlbumArtist(Map<String, String> album) {
     final key = _albumCacheKey(album, source: 'album_artist');
+    final overrideArtist =
+        (_overrideForAlbum(album)['artist'] ?? '').trim();
+    if (overrideArtist.isNotEmpty) return overrideArtist;
     final brain = _brainForAlbum(album);
     final tracks = _tracksForAlbumKey(key);
     final records = _trackRecordsForAlbumKey(key);
@@ -2434,7 +2651,12 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     }
 
     // Use temporary AudioPlayer to get duration
-    final tempPlayer = AudioPlayer();
+    // Silent probe: never steal audio focus from the player the user is
+    // listening to just to learn a track's length.
+    final tempPlayer = AudioPlayer(
+      handleAudioSessionActivation: false,
+      androidApplyAudioAttributes: false,
+    );
     try {
       final source = DriveAudioSource(
         fileId,
@@ -2813,23 +3035,26 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     return '${(y ~/ 10) * 10}s';
   }
 
-  Map<String, String> _artistAlbumFromFolder(String value) {
-    final cleaned = value
-        .replaceAll(RegExp(r'\s*\[(19|20)\d{2}\]\s*'), ' ')
-        .replaceAll(RegExp(r'\s*\((19|20)\d{2}\)\s*'), ' ')
-        .trim();
-
-    final parts = cleaned.split(RegExp(r'\s+[–—-]\s+'));
-    if (parts.length < 2) return const <String, String>{};
-
-    // Assume format is "Album - Artist" (not "Artist - Album")
-    final album = _cleanBrainValue(parts.first);
-    final artist = _cleanBrainValue(parts.sublist(1).join(' - '));
-    if (artist.isEmpty || album.isEmpty) return const <String, String>{};
-
+  /// Folder halves, from the one parser the scanner uses too.
+  ///
+  /// This used to assume "Album - Artist" while metadata_service assumed
+  /// "Artist - Album", so the two halves meant different things in different
+  /// screens. Neither guesses any more: a tag that matches one half decides the
+  /// order for that album, and "Artist - Album" is the fallback.
+  Map<String, String> _artistAlbumFromFolder(
+    String value, {
+    String tagArtist = '',
+    String tagTitle = '',
+  }) {
+    final parsed = parseFolderName(
+      value,
+      tagArtist: tagArtist,
+      tagTitle: tagTitle,
+    );
+    if (parsed.isEmpty) return const <String, String>{};
     return {
-      'artist': artist,
-      'album': album,
+      'artist': parsed.artist,
+      'album': parsed.album,
     };
   }
 
@@ -3286,6 +3511,16 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     return null;
   }
 
+  /// The cover shown for a queue row: its album's artwork.
+  String? _queueCoverForTrack(drive.File track) {
+    final trackId = DriveUtils.effectiveId(track);
+    final record = trackId == null ? null : _libraryTrackIndex[trackId];
+    final album = _albumById(record?['albumId'] ?? '');
+    if (album == null) return null;
+    final cover = _resolvedAlbumCover(album).trim();
+    return cover.isEmpty ? null : cover;
+  }
+
   void _openAlbumByBrain(Map<String, String> info) {
     final id = _albumCacheKey(info, source: 'open_by_brain');
     final album = _albumById(id);
@@ -3601,6 +3836,11 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
               : 'Last scan stopped by Android',
           if (_metadataError.isNotEmpty) _metadataError,
         ].join(' • ');
+      }
+      if (_metadataPhase == 'Paused') {
+        return _metadataTotal > 0
+            ? 'Last scan paused • $_metadataDone/$_metadataTotal done • scan again to continue'
+            : 'Last scan paused • scan again to continue';
       }
       if (_metadataPhase == 'Complete' && _metadataTotal > 0) {
         return 'Last scan complete • $_metadataTotal tracks';
@@ -4523,7 +4763,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
         SnackBar(
           content: Text(
             'Metadata is already loaded for this album.',
-            style: GoogleFonts.inter(
+            style: _interStyle(
                 color: Colors.black, fontWeight: FontWeight.w800),
           ),
           backgroundColor: _accentDefault,
@@ -4543,7 +4783,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
       SnackBar(
         content: Text(
           'Loading metadata for this album...',
-          style: GoogleFonts.inter(
+          style: _interStyle(
               color: Colors.black, fontWeight: FontWeight.w800),
         ),
         backgroundColor: _accentDefault,
@@ -4625,7 +4865,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
         SnackBar(
           content: Text(
             'Metadata loaded and cached for ${missing.length} tracks.',
-            style: GoogleFonts.inter(
+            style: _interStyle(
                 color: Colors.black, fontWeight: FontWeight.w800),
           ),
           backgroundColor: _accentDefault,
@@ -4728,7 +4968,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
           SnackBar(
             content: Text(
               'Metadata is already loaded and album display was refreshed.',
-              style: GoogleFonts.inter(
+              style: _interStyle(
                   color: Colors.black, fontWeight: FontWeight.w800),
             ),
             backgroundColor: _accentDefault,
@@ -4810,7 +5050,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
             'Metadata loaded and cached for ' +
                 missing.length.toString() +
                 ' library tracks.',
-            style: GoogleFonts.inter(
+            style: _interStyle(
                 color: Colors.black, fontWeight: FontWeight.w800),
           ),
           backgroundColor: _accentDefault,
@@ -4883,7 +5123,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
           title: Text(
             title,
             style:
-                GoogleFonts.inter(color: _textPri, fontWeight: FontWeight.w900),
+                _interStyle(color: _textPri, fontWeight: FontWeight.w900),
           ),
           content: Column(
             mainAxisSize: MainAxisSize.min,
@@ -4891,25 +5131,25 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
             children: [
               Text(
                 body,
-                style: GoogleFonts.inter(
+                style: _interStyle(
                     color: _textSub, height: 1.45, fontWeight: FontWeight.w600),
               ),
               const SizedBox(height: 16),
               Text(
                 'Type $confirmText to continue.',
-                style: GoogleFonts.inter(
+                style: _interStyle(
                     color: _textPri, fontSize: 13, fontWeight: FontWeight.w800),
               ),
               const SizedBox(height: 8),
               TextField(
                 controller: controller,
                 autofocus: true,
-                style: GoogleFonts.inter(
+                style: _interStyle(
                     color: _textPri, fontWeight: FontWeight.w800),
                 decoration: InputDecoration(
                   hintText: confirmText,
                   hintStyle:
-                      GoogleFonts.inter(color: _textSub.withOpacity(0.6)),
+                      _interStyle(color: _textSub.withOpacity(0.6)),
                   filled: true,
                   fillColor: Colors.white.withOpacity(0.07),
                   border: OutlineInputBorder(
@@ -4934,7 +5174,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
             TextButton(
               onPressed: () => Navigator.pop(dialogContext, false),
               child: Text('Cancel',
-                  style: GoogleFonts.inter(
+                  style: _interStyle(
                       color: _textSub, fontWeight: FontWeight.w800)),
             ),
             TextButton(
@@ -4943,7 +5183,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
                     dialogContext, controller.text.trim() == confirmText);
               },
               child: Text('Confirm',
-                  style: GoogleFonts.inter(
+                  style: _interStyle(
                       color: _accentDefault, fontWeight: FontWeight.w900)),
             ),
           ],
@@ -4994,7 +5234,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
       SnackBar(
         content: Text(
           'Library cache cleared. Your Drive files are untouched.',
-          style: GoogleFonts.inter(
+          style: _interStyle(
               color: Colors.black, fontWeight: FontWeight.w900),
         ),
         backgroundColor: _accentDefault,
@@ -5369,6 +5609,8 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
   String _albumYearForArtwork(Map<String, String> album) {
     final id = _albumCacheKey(album, source: 'album_artwork_year');
     final brain = _libraryBrain[id] ?? const <String, String>{};
+    final overrideYear = (_overrideForAlbum(album)['year'] ?? '').trim();
+    if (overrideYear.isNotEmpty) return overrideYear;
     return (brain['year'] ?? album['year'] ?? '').trim();
   }
 
@@ -5718,6 +5960,108 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     if (mounted) setState(() {});
   }
 
+  /// Lets one album's artist be corrected without touching its group: the six
+  /// albums filed under one artist name can be split apart here, where renaming
+  /// the artist itself would move every album of it.
+  Future<void> _showAlbumArtistFixDialog() async {
+    final album = _viewingAlbum;
+    if (album == null || !mounted) return;
+    final overrideArtist = (_overrideForAlbum(album)['artist'] ?? '').trim();
+    final controller = TextEditingController(
+      text: overrideArtist.isNotEmpty
+          ? overrideArtist
+          : _resolvedAlbumArtist(album),
+    );
+
+    final typed = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: const Color(0xFF1A1A22),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: Text(
+          'Album artist',
+          style: _interStyle(
+              color: Colors.white, fontSize: 17, fontWeight: FontWeight.w800),
+        ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Only this album moves. The artist\u2019s other albums stay where '
+              'they are.',
+              style: _interStyle(color: _textSub, fontSize: 12.5),
+            ),
+            const SizedBox(height: 14),
+            TextField(
+              controller: controller,
+              autofocus: true,
+              style: _interStyle(color: Colors.white, fontSize: 14),
+              decoration: InputDecoration(
+                hintText: 'Artist name',
+                hintStyle: _interStyle(color: _textSub, fontSize: 14),
+                enabledBorder: UnderlineInputBorder(
+                  borderSide: BorderSide(
+                      color: _neonMagenta.withOpacity(0.35)),
+                ),
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: Text('Cancel', style: _interStyle(color: _textSub)),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(controller.text),
+            child: Text(
+              'Save',
+              style: _interStyle(
+                  color: _neonMagenta, fontWeight: FontWeight.w800),
+            ),
+          ),
+        ],
+      ),
+    );
+    if (typed == null) return;
+    await _applyAlbumArtistOverride(album, typed);
+  }
+
+  /// Stores the per-album artist in the album's own override entry, so it
+  /// changes this album and nothing else. An empty value clears it.
+  Future<void> _applyAlbumArtistOverride(
+    Map<String, String> album,
+    String artist,
+  ) async {
+    final albumKey = _albumCacheKey(album, source: 'album_artist_apply');
+    if (albumKey.isEmpty) return;
+    final next = Map<String, String>.from(
+        _metadataOverrides[albumKey] ?? const <String, String>{});
+    final trimmed = artist.trim();
+    if (trimmed.isEmpty) {
+      next.remove('artist');
+    } else {
+      next['artist'] = trimmed;
+      final nameKey = _normalizeAlbumKeySegment(
+          _firstNonEmptyString([album['name'], album['displayName']]));
+      if (nameKey.isNotEmpty) next['name'] = nameKey;
+    }
+
+    if (next.isEmpty) {
+      _metadataOverrides.remove(albumKey);
+    } else {
+      _metadataOverrides[albumKey] = next;
+    }
+    _libraryAlbumIndexCache = null;
+    _libraryAlbumIndexCacheKey = '';
+    _librarySearchTextCache.clear();
+    await _saveMetadataOverrides();
+    _invalidateLibraryBrowseCache();
+    _invalidateHomeBrowseCache();
+    if (mounted) setState(() {});
+  }
+
   Future<List<_ArtworkCandidate>> _searchArtworkSource(
     String source,
     String albumName,
@@ -5731,9 +6075,56 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
         return _searchTheAudioDbArtworkCandidates(albumName, artistName, year);
       case 'musicbrainz':
         return _searchMusicBrainzArtworkCandidates(albumName, artistName, year);
+      case 'discogs':
+        return _searchDiscogsArtworkCandidates(albumName, artistName, year);
       default:
         return const <_ArtworkCandidate>[];
     }
+  }
+
+  /// Sheets that own a text field have to move above the keyboard
+  /// themselves, because the shell no longer resizes for them.
+  Widget _keyboardLift(BuildContext context, Widget child) {
+    final insets = MediaQuery.of(context).viewInsets.bottom;
+    return AnimatedPadding(
+      duration: const Duration(milliseconds: 140),
+      curve: Curves.easeOut,
+      padding: EdgeInsets.only(bottom: insets),
+      child: child,
+    );
+  }
+
+  Widget _artworkSearchField({
+    required TextEditingController controller,
+    required String label,
+  }) {
+    final glowColor = _isDarkMode ? _neonPurple : _neonMagenta;
+    final border = OutlineInputBorder(
+      borderRadius: BorderRadius.circular(12),
+      borderSide: BorderSide(color: glowColor.withOpacity(0.28)),
+    );
+    return TextField(
+      controller: controller,
+      textInputAction: TextInputAction.search,
+      style: _interStyle(
+        color: _isDarkMode ? Colors.white : Colors.black,
+        fontSize: 13,
+        fontWeight: FontWeight.w600,
+      ),
+      decoration: InputDecoration(
+        isDense: true,
+        labelText: label,
+        labelStyle: _interStyle(color: _textSub, fontSize: 12),
+        filled: true,
+        fillColor: _isDarkMode ? Colors.white.withOpacity(0.07) : Colors.white,
+        border: border,
+        enabledBorder: border,
+        focusedBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(12),
+          borderSide: BorderSide(color: glowColor, width: 1.4),
+        ),
+      ),
+    );
   }
 
   Future<void> _showArtworkSourcePicker() async {
@@ -5748,6 +6139,8 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     var candidates = <_ArtworkCandidate>[];
     var loading = false;
     var status = 'Choose a source to search artwork.';
+    final albumController = TextEditingController(text: albumName);
+    final artistController = TextEditingController(text: artistName);
 
     await showModalBottomSheet<void>(
       context: context,
@@ -5763,8 +6156,12 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
                 status = 'Searching artwork...';
               });
               try {
+                final searchAlbum = albumController.text.trim().isEmpty
+                    ? albumName
+                    : albumController.text.trim();
+                final searchArtist = artistController.text.trim();
                 final results = await _searchArtworkSource(
-                    source, albumName, artistName, year);
+                    source, searchAlbum, searchArtist, year);
                 sheetSetState(() {
                   candidates = results;
                   status = results.isEmpty
@@ -5828,7 +6225,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
                         Text(
                           label,
                           textAlign: TextAlign.center,
-                          style: GoogleFonts.inter(
+                          style: _interStyle(
                               color: _textPri,
                               fontWeight: FontWeight.w800,
                               fontSize: 12),
@@ -5840,9 +6237,11 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
               );
             }
 
-            return Container(
+            return _keyboardLift(context, Container(
               constraints: BoxConstraints(
-                  maxHeight: MediaQuery.of(context).size.height * 0.88),
+                  maxHeight: (MediaQuery.of(context).size.height -
+                          MediaQuery.of(context).viewInsets.bottom) *
+                      0.92),
               padding: EdgeInsets.only(
                 left: 18,
                 right: 18,
@@ -5873,7 +6272,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
                   ),
                   const SizedBox(height: 18),
                   Text('Choose Artwork Source',
-                      style: GoogleFonts.inter(
+                      style: _interStyle(
                           color: _textPri,
                           fontSize: 22,
                           fontWeight: FontWeight.w900)),
@@ -5881,36 +6280,46 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
                   Text('$artistName • $albumName',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: GoogleFonts.inter(
+                      style: _interStyle(
                           color: _textSub, fontWeight: FontWeight.w700)),
-                  const SizedBox(height: 16),
                   Row(
                     children: [
-                      if (currentCover.isNotEmpty)
-                        ClipRRect(
-                          borderRadius: BorderRadius.circular(kArtworkRadius),
-                          child: SizedBox(
-                              width: 58,
-                              height: 58,
-                              child: _coverImage(currentCover, cacheSize: 160)),
-                        )
-                      else
-                        Container(
-                            width: 58,
-                            height: 58,
-                            color: glowColor.withOpacity(0.14),
-                            child: Icon(Icons.album_rounded, color: glowColor)),
-                      const SizedBox(width: 12),
                       Expanded(
-                        child: Text(
-                          status,
-                          style: GoogleFonts.inter(
-                              color: _textSub, fontWeight: FontWeight.w700),
+                        child: _artworkSearchField(
+                          controller: albumController,
+                          label: 'Album',
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: _artworkSearchField(
+                          controller: artistController,
+                          label: 'Artist',
                         ),
                       ),
                     ],
                   ),
+                  const SizedBox(height: 6),
+                  Text(
+                    'Wrong folder name? Type the real album and artist, '
+                    'then pick a source.',
+                    style: _interStyle(
+                      color: _textSub,
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
                   const SizedBox(height: 16),
+                  Text(
+                    status,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: _interStyle(
+                        color: _textSub,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700),
+                  ),
+                  const SizedBox(height: 12),
                   Row(
                     children: [
                       sourceButton('iTunes', Icons.music_note_rounded,
@@ -5926,6 +6335,9 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
                   const SizedBox(height: 10),
                   Row(
                     children: [
+                      sourceButton('Discogs', Icons.library_music_rounded,
+                          () => runSource('discogs')),
+                      const SizedBox(width: 10),
                       sourceButton('Current', Icons.image_rounded, () async {
                         await _revertAlbumArtwork(album);
                         if (mounted) Navigator.of(sheetContext).pop();
@@ -5988,7 +6400,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
                                   candidate.title,
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
-                                  style: GoogleFonts.inter(
+                                  style: _interStyle(
                                       color: _textPri,
                                       fontWeight: FontWeight.w800,
                                       fontSize: 11),
@@ -6001,7 +6413,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
                                   ].join(' • '),
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
-                                  style: GoogleFonts.inter(
+                                  style: _interStyle(
                                       color: _textSub,
                                       fontWeight: FontWeight.w700,
                                       fontSize: 10),
@@ -6014,7 +6426,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
                     ),
                 ],
               ),
-            );
+            ));
           },
         );
       },
@@ -6076,6 +6488,717 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     await _persistAlbums();
     await _extractAlbumColors(fetched, albumName);
     _showSuccess('Album cover refreshed.');
+  }
+
+  /// Per-album cover picker. [_refreshCurrentAlbumCover] guesses the best
+  /// match; this shows every candidate and lets the user judge instead.
+  Future<void> _openAlbumCoverPicker() async {
+    final album = _viewingAlbum;
+    if (album == null) return;
+
+    final normalized = _resolvedAlbumMap(album);
+    final albumId = normalized['id'] ?? '';
+    final albumName =
+        normalized['displayName'] ?? normalized['name'] ?? 'Unknown Album';
+    final artist = normalized['artist'] ?? 'Unknown Artist';
+
+    final pick = await showCoverPickerSheet(
+      context,
+      albumName: albumName,
+      artist: artist,
+      load: () async {
+        final found = <CoverPick>[];
+        Future<void> collect(
+            Future<List<_ArtworkCandidate>> Function() search) async {
+          try {
+            for (final candidate in await search()) {
+              if (candidate.imageUrl.trim().isEmpty) continue;
+              found.add(
+                CoverPick(
+                  source: candidate.source,
+                  title: candidate.title,
+                  artist: candidate.artist,
+                  year: candidate.year,
+                  imageUrl: candidate.imageUrl,
+                  thumbnailUrl: candidate.thumbnailUrl.trim().isEmpty
+                      ? candidate.imageUrl
+                      : candidate.thumbnailUrl,
+                ),
+              );
+            }
+          } catch (_) {}
+        }
+
+        await collect(
+            () => _searchMusicBrainzArtworkCandidates(albumName, artist, ''));
+        await collect(
+            () => _searchITunesArtworkCandidates(albumName, artist, ''));
+        await collect(
+            () => _searchTheAudioDbArtworkCandidates(albumName, artist, ''));
+        await collect(
+            () => _searchDiscogsArtworkCandidates(albumName, artist, ''));
+
+        return dedupeCoverPicks(found);
+      },
+    );
+
+    if (pick == null || !mounted) return;
+    await _applyPickedAlbumCover(pick, albumId, albumName);
+  }
+
+  Future<void> _applyPickedAlbumCover(
+      CoverPick pick, String albumId, String albumName) async {
+    _showSuccess('Saving cover...');
+
+    final bytes = await _downloadCoverImageBytes(pick.imageUrl);
+    if (bytes == null) {
+      _showError('Could not download that cover.');
+      return;
+    }
+
+    final saved = await _saveAlbumCoverImage(albumId, bytes);
+    if (saved == null) {
+      _showError('Could not save that cover.');
+      return;
+    }
+
+    if (!mounted) return;
+    setState(() {
+      _viewingAlbum?['cover'] = saved;
+      for (final savedAlbum in _albums) {
+        if (_albumCacheKey(savedAlbum, source: 'cover_picker_saved') ==
+                albumId ||
+            savedAlbum['id'] == _viewingAlbum?['id']) {
+          savedAlbum['cover'] = saved;
+          break;
+        }
+      }
+    });
+
+    await _persistAlbums();
+    await _extractAlbumColors(saved, albumName);
+    _showSuccess('Cover updated.');
+  }
+
+  Future<Uint8List?> _downloadCoverImageBytes(String url) async {
+    try {
+      final response = await http
+          .get(Uri.parse(url), headers: {'User-Agent': 'INFAME/1.0'})
+          .timeout(const Duration(seconds: 20));
+      if (response.statusCode != 200 || response.bodyBytes.isEmpty) {
+        return null;
+      }
+      return response.bodyBytes;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<String?> _saveAlbumCoverImage(String albumId, Uint8List bytes) async {
+    try {
+      final dir = await getApplicationDocumentsDirectory();
+      final coverDir = Directory('${dir.path}/musix_embedded_covers');
+      if (!await coverDir.exists()) {
+        await coverDir.create(recursive: true);
+      }
+
+      final ext = _coverExtensionFromBytesGlobal(bytes);
+      final base = 'album_${_safeCacheNameGlobal(albumId)}';
+
+      // A fresh name per pick, so Flutter's image cache cannot keep serving
+      // the cover that was just replaced.
+      final stamp = DateTime.now().millisecondsSinceEpoch;
+      final path = '${coverDir.path}/${base}_$stamp$ext';
+
+      await for (final entity in coverDir.list()) {
+        final name = entity.path.split(Platform.pathSeparator).last;
+        if (entity is File && name.startsWith('${base}_')) {
+          try {
+            await entity.delete();
+          } catch (_) {}
+        }
+      }
+
+      await File(path).writeAsBytes(bytes, flush: true);
+      return 'file://$path';
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static const String _metadataOverridesKey = 'musix_metadata_overrides_v1';
+
+  /// Per-album metadata the user picked by hand (Discogs today). These win
+  /// over tags and folder guesses, which is the point of choosing a source:
+  /// the album whose only real data exists on Discogs.
+  Map<String, Map<String, String>> _metadataOverrides = {};
+
+  Future<void> _loadMetadataOverrides() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_metadataOverridesKey);
+      if (raw == null || raw.isEmpty) return;
+      final decoded = json.decode(raw);
+      if (decoded is! Map) return;
+      final parsed = <String, Map<String, String>>{};
+      for (final entry in decoded.entries) {
+        final key = entry.key;
+        final value = entry.value;
+        if (key is! String || value is! Map) continue;
+        final fields = <String, String>{};
+        for (final field in value.entries) {
+          final fieldKey = field.key;
+          final fieldValue = field.value;
+          if (fieldKey is String && fieldValue is String) {
+            fields[fieldKey] = fieldValue;
+          }
+        }
+        if (fields.isNotEmpty) parsed[key] = fields;
+      }
+      _metadataOverrides = parsed;
+      if (mounted) setState(() {});
+    } catch (_) {}
+  }
+
+  Future<void> _saveMetadataOverrides() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(
+          _metadataOverridesKey, json.encode(_metadataOverrides));
+    } catch (_) {}
+  }
+
+  /// Override lookup by id, then by album title. Local album ids are
+  /// built from the artist and album text, so they change when the local
+  /// index is rebuilt with better tags; the title key does not.
+  Map<String, String> _overrideForAlbum(Map<String, String> album) {
+    if (_metadataOverrides.isEmpty) return const <String, String>{};
+    final direct =
+        _metadataOverrides[_albumCacheKey(album, source: 'override_lookup')];
+    if (direct != null) return direct;
+    final name = _normalizeAlbumKeySegment(
+        _firstNonEmptyString([album['name'], album['displayName']]));
+    if (name.isEmpty) return const <String, String>{};
+    for (final entry in _metadataOverrides.values) {
+      if ((entry['name'] ?? '') == name) return entry;
+    }
+    return const <String, String>{};
+  }
+
+  Future<DiscogsClient?> _newDiscogsClient() async {
+    final token = await loadDiscogsToken();
+    if (token.trim().isEmpty) return null;
+    return DiscogsClient(token: token);
+  }
+
+  Future<List<_ArtworkCandidate>> _searchDiscogsArtworkCandidates(
+    String albumName,
+    String artistName,
+    String year,
+  ) async {
+    final client = await _newDiscogsClient();
+    if (client == null) return const <_ArtworkCandidate>[];
+    try {
+      final releases =
+          await client.searchReleases(album: albumName, artist: artistName);
+      return releases
+          .where((release) => release.coverUrl.trim().isNotEmpty)
+          .map((release) => _ArtworkCandidate(
+                source: 'Discogs',
+                title: release.title,
+                artist: release.artist,
+                year: release.year.isNotEmpty ? release.year : year,
+                imageUrl: release.coverUrl,
+                thumbnailUrl: release.thumbnailUrl.trim().isEmpty
+                    ? release.coverUrl
+                    : release.thumbnailUrl,
+                confidence: 0.7,
+              ))
+          .toList();
+    } finally {
+      client.close();
+    }
+  }
+
+  Future<void> _showDiscogsTokenDialog() async {
+    final existing = await loadDiscogsToken();
+    if (!mounted) return;
+    final controller = TextEditingController(text: existing);
+    var obscure = true;
+
+    final save = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (context, setDialogState) => AlertDialog(
+          backgroundColor: const Color(0xFF1A1A22),
+          title: Text(
+            'Discogs token',
+            style: _interStyle(
+                color: Colors.white, fontWeight: FontWeight.w800),
+          ),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Discogs will not return cover images without a personal '
+                'token, and limits anonymous requests to 25 a minute. Create '
+                'one at discogs.com -> Settings -> Developers, then paste it '
+                'here. It is stored only on this device.',
+                style: _interStyle(
+                    color: Colors.white70, fontSize: 12, height: 1.4),
+              ),
+              const SizedBox(height: 14),
+              TextField(
+                controller: controller,
+                obscureText: obscure,
+                style: _interStyle(color: Colors.white, fontSize: 13),
+                decoration: InputDecoration(
+                  hintText: 'Personal access token',
+                  hintStyle: _interStyle(color: Colors.white38),
+                  suffixIcon: IconButton(
+                    icon: Icon(
+                      obscure
+                          ? Icons.visibility_rounded
+                          : Icons.visibility_off_rounded,
+                      color: Colors.white54,
+                    ),
+                    onPressed: () => setDialogState(() => obscure = !obscure),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(false),
+              child: Text('Cancel',
+                  style: _interStyle(color: Colors.white70)),
+            ),
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+              child: Text('Save',
+                  style: _interStyle(
+                      color: _neonMagenta, fontWeight: FontWeight.w800)),
+            ),
+          ],
+        ),
+      ),
+    );
+
+    if (save != true) return;
+    await saveDiscogsToken(controller.text);
+    if (!mounted) return;
+    _showSuccess(controller.text.trim().isEmpty
+        ? 'Discogs token removed.'
+        : 'Discogs token saved.');
+  }
+
+  Future<void> _showMetadataSourcePicker() async {
+    final album = _viewingAlbum;
+    if (album == null) return;
+
+    final albumName = _albumTitleForArtwork(album);
+    final artistName = _albumArtistForArtwork(album);
+    final token = await loadDiscogsToken();
+    if (!mounted) return;
+
+    final choice = await showModalBottomSheet<String>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      builder: (sheetContext) {
+        Widget row(String value, IconData icon, String title, String subtitle) {
+          return ListTile(
+            onTap: () => Navigator.of(sheetContext).pop(value),
+            leading: Icon(icon, color: _neonMagenta, size: 22),
+            title: Text(
+              title,
+              style: _interStyle(
+                  color: Colors.white, fontWeight: FontWeight.w700),
+            ),
+            subtitle: Text(
+              subtitle,
+              style: _interStyle(
+                  color: Colors.white54, fontSize: 12, height: 1.35),
+            ),
+          );
+        }
+
+        return Container(
+          decoration: const BoxDecoration(
+            color: Color(0xFF141218),
+            borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+          ),
+          child: SafeArea(
+            top: false,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 18, 20, 6),
+                  child: Text(
+                    'Where should the metadata come from?',
+                    style: _interStyle(
+                        color: Colors.white,
+                        fontSize: 17,
+                        fontWeight: FontWeight.w800),
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+                  child: Text(
+                    '$albumName — $artistName',
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: _interStyle(
+                        color: Colors.white54,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600),
+                  ),
+                ),
+                row(
+                  'auto',
+                  Icons.auto_awesome_rounded,
+                  'Automatic',
+                  'Read the files\' own tags first, then the usual online sources.',
+                ),
+                row(
+                  'discogs',
+                  Icons.library_music_rounded,
+                  'Discogs',
+                  token.trim().isEmpty
+                      ? 'Add a Discogs token in Settings first — its artwork needs one.'
+                      : 'Search Discogs releases and use the one you pick.',
+                ),
+                row(
+                  'musicbrainz',
+                  Icons.public_rounded,
+                  'MusicBrainz',
+                  'No token needed, and its track credits list featured artists.',
+                ),
+                const SizedBox(height: 10),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+
+    if (!mounted || choice == null) return;
+    if (choice == 'auto') {
+      await _loadMetadataForCurrentAlbum();
+      return;
+    }
+    if (choice == 'discogs') {
+      if (token.trim().isEmpty) {
+        await _showDiscogsTokenDialog();
+        if (!mounted) return;
+        if ((await loadDiscogsToken()).trim().isEmpty) return;
+      }
+      await _openDiscogsMetadataSearch(album, albumName, artistName);
+      return;
+    }
+    if (choice == 'musicbrainz') {
+      await _openMusicBrainzMetadataSearch(album, albumName, artistName);
+    }
+  }
+
+  Future<void> _openDiscogsMetadataSearch(
+    Map<String, String> album,
+    String albumName,
+    String artistName,
+  ) async {
+    final pick = await showReleasePickerSheet(
+      context,
+      heading: 'Discogs metadata',
+      hint: 'Type the real album and artist if the folder name is wrong, '
+          'then search.',
+      albumName: albumName,
+      artistName: artistName,
+      search: (searchAlbum, searchArtist) async {
+        final client = await _newDiscogsClient();
+        if (client == null) return const <ReleasePick>[];
+        try {
+          final releases = await client.searchReleases(
+              album: searchAlbum, artist: searchArtist);
+          return [
+            for (final release in releases)
+              ReleasePick(
+                id: '${release.id}',
+                title: release.title,
+                artist: release.artist,
+                subtitle: [release.year, release.label, release.format]
+                    .where((part) => part.isNotEmpty)
+                    .join(' • '),
+                thumbUrl: release.thumbnailUrl,
+              ),
+          ];
+        } finally {
+          client.close();
+        }
+      },
+    );
+
+    final id = int.tryParse(pick?.id ?? '');
+    if (id == null || !mounted) return;
+    await _applyDiscogsRelease(album, id);
+  }
+
+  Future<void> _openMusicBrainzMetadataSearch(
+    Map<String, String> album,
+    String albumName,
+    String artistName,
+  ) async {
+    final pick = await showReleasePickerSheet(
+      context,
+      heading: 'MusicBrainz metadata',
+      hint: 'No token needed, and its track credits name featured artists.',
+      albumName: albumName,
+      artistName: artistName,
+      search: (searchAlbum, searchArtist) async {
+        final client = MusicBrainzClient();
+        try {
+          final releases = await client.searchReleases(
+              album: searchAlbum, artist: searchArtist);
+          return [
+            for (final release in releases)
+              ReleasePick(
+                id: release.id,
+                title: release.title,
+                artist: release.artist,
+                subtitle: [
+                  release.year,
+                  release.label,
+                  if (release.trackCount > 0) '${release.trackCount} tracks',
+                ].where((part) => part.isNotEmpty).join(' • '),
+                thumbUrl: release.hasCover
+                    ? coverArtArchiveUrl(release.id, thumbnail: true)
+                    : '',
+              ),
+          ];
+        } finally {
+          client.close();
+        }
+      },
+    );
+
+    if (pick == null || !mounted) return;
+    await _applyMusicBrainzRelease(album, pick.id);
+  }
+
+  /// Writes the album-level values of a chosen release: one override entry
+  /// (the id key plus a normalised name inside it), the album record, the
+  /// library brain and the cover.
+  Future<void> _applyAlbumLevelMetadata({
+    required Map<String, String> album,
+    required String title,
+    required String artist,
+    required String year,
+    required String genre,
+    required String coverUrl,
+    required String coverThumb,
+  }) async {
+    final albumKey = _albumCacheKey(album, source: 'release_apply');
+    final nameKey = _normalizeAlbumKeySegment(
+        _firstNonEmptyString([album['name'], album['displayName']]));
+
+    if (mounted) {
+      setState(() {
+        _metadataOverrides[albumKey] = <String, String>{
+          if (title.isNotEmpty) 'title': title,
+          if (artist.isNotEmpty) 'artist': artist,
+          if (year.isNotEmpty) 'year': year,
+          if (genre.isNotEmpty) 'genre': genre,
+          if (nameKey.isNotEmpty) 'name': nameKey,
+        };
+      });
+      await _saveMetadataOverrides();
+    }
+
+    if (coverUrl.isEmpty) return;
+
+    final candidate = _ArtworkCandidate(
+      source: 'Release',
+      title: title,
+      artist: artist,
+      year: year,
+      imageUrl: coverUrl,
+      thumbnailUrl: coverThumb.isEmpty ? coverUrl : coverThumb,
+      confidence: 1,
+    );
+    var localPath = await _downloadArtworkToLocalCache(album, candidate);
+    if (localPath == null || localPath.isEmpty) {
+      final bytes = await _downloadCoverImageBytes(coverUrl);
+      if (bytes != null) {
+        localPath = await _saveAlbumCoverImage(albumKey, bytes);
+      }
+    }
+    if (localPath == null || localPath.isEmpty) return;
+    await _applyArtworkOverrideToAlbum(album, localPath,
+        source: 'Release', remoteUrl: coverUrl);
+  }
+
+  /// "Unknown Artist" and friends carry no information.
+  bool _isUsableArtist(String value) {
+    final artist = value.trim().toLowerCase();
+    return artist.isNotEmpty &&
+        artist != 'unknown artist' &&
+        artist != 'unknown';
+  }
+
+  /// The album's artist, for tracks whose own tags say nothing useful.
+  ///
+  /// Deliberately does not go through _resolvedAlbumArtist: that reads the
+  /// track records, which call back into this method, so it would recurse.
+  String _albumArtistForAlbumKey(String albumId) {
+    final id = albumId.trim();
+    if (id.isEmpty) return '';
+
+    for (final album in _albums) {
+      if (album['id'] != id &&
+          _albumCacheKey(album, source: 'album_artist_fallback') != id) {
+        continue;
+      }
+
+      final fromOverride = (_overrideForAlbum(album)['artist'] ?? '').trim();
+      if (_isUsableArtist(fromOverride)) return fromOverride;
+
+      final saved = (album['artist'] ?? '').trim();
+      if (_isUsableArtist(saved)) return saved;
+
+      final fromFolder =
+          (_artistAlbumFromFolder(album['name'] ?? '')['artist'] ?? '').trim();
+      if (_isUsableArtist(fromFolder)) return fromFolder;
+      break;
+    }
+
+    final brainArtist = (_libraryBrain[id]?['artist'] ?? '').trim();
+    return _isUsableArtist(brainArtist) ? brainArtist : '';
+  }
+
+  String _albumArtistForTrackId(String trackId) {
+    final record = _libraryTrackIndex[trackId.trim()];
+    if (record == null) return '';
+    final albumId =
+        (record['albumId'] ?? record['albumKey'] ?? '').trim();
+    return albumId.isEmpty ? '' : _albumArtistForAlbumKey(albumId);
+  }
+
+  /// Writes the chosen track values into [TrackOverrideStore], which the track
+  /// display reads. The tag cache is left alone: these are not file tags.
+  Future<void> _applyTrackMetadata({
+    required List<String> titles,
+    required List<String> artists,
+    required String albumTitle,
+    required String artistName,
+  }) async {
+    final values = <String, Map<String, String>>{};
+    for (var i = 0; i < _albumTracks.length; i++) {
+      final id = DriveUtils.effectiveId(_albumTracks[i]) ?? '';
+      if (id.isEmpty) continue;
+      final title = (i < titles.length ? titles[i] : '').trim();
+      final artist = (i < artists.length ? artists[i] : '').trim();
+      values[id] = <String, String>{
+        if (title.isNotEmpty) 'title': title,
+        if (artist.isNotEmpty) ...{'artist': artist, 'albumArtist': artist},
+        if (albumTitle.isNotEmpty) 'album': albumTitle,
+        if (artistName.isNotEmpty) 'albumArtist': artistName,
+      };
+    }
+    await TrackOverrideStore.putAll(values);
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _applyDiscogsRelease(Map<String, String> album, int id) async {
+    final client = await _newDiscogsClient();
+    if (client == null) {
+      _showError('Add a Discogs token in Settings first.');
+      return;
+    }
+
+    _showSuccess('Loading Discogs release...');
+    DiscogsRelease? release;
+    try {
+      release = await client.fetchRelease(id);
+    } finally {
+      client.close();
+    }
+    if (release == null) {
+      _showError('Could not load that Discogs release.');
+      return;
+    }
+
+    final genre = release.genres.isEmpty ? '' : release.genres.first;
+    await _applyAlbumLevelMetadata(
+      album: album,
+      title: release.title,
+      artist: release.artist,
+      year: release.year,
+      genre: genre,
+      coverUrl: release.imageUrl,
+      coverThumb: release.thumbnailUrl,
+    );
+
+    // Discogs has no per-track credits, so the release artist is the track
+    // artist and the featured names stay in the track titles.
+    final usable = release.tracklist
+        .where((track) => track.position.trim().isNotEmpty)
+        .toList();
+    if (usable.isNotEmpty) {
+      await _applyTrackMetadata(
+        titles: usable.map((track) => track.title).toList(),
+        artists: List<String>.filled(usable.length, release.artist),
+        albumTitle: release.title,
+        artistName: release.artist,
+      );
+    }
+
+    if (!mounted) return;
+    setState(() {});
+    _showSuccess('Metadata, track names and cover applied from Discogs.');
+  }
+
+  Future<void> _applyMusicBrainzRelease(
+      Map<String, String> album, String releaseId) async {
+    final client = MusicBrainzClient();
+    MbRelease? release;
+    try {
+      release = await client.fetchRelease(releaseId);
+    } finally {
+      client.close();
+    }
+    if (release == null) {
+      _showError('Could not load that MusicBrainz release.');
+      return;
+    }
+
+    await _applyAlbumLevelMetadata(
+      album: album,
+      title: release.title,
+      artist: release.artist,
+      year: release.year,
+      genre: release.genre,
+      coverUrl: coverArtArchiveUrl(release.id),
+      coverThumb: coverArtArchiveUrl(release.id, thumbnail: true),
+    );
+
+    if (release.tracks.isNotEmpty) {
+      await _applyTrackMetadata(
+        titles: release.tracks.map((track) => track.title).toList(),
+        artists: release.tracks
+            .map((track) => track.artist.isNotEmpty
+                ? track.artist
+                : release!.artist)
+            .toList(),
+        albumTitle: release.title,
+        artistName: release.artist,
+      );
+    }
+
+    if (!mounted) return;
+    setState(() {});
+    _showSuccess('Metadata, track names and cover applied from MusicBrainz.');
   }
 
   Future<void> _shuffleLibrary() async {
@@ -6270,7 +7393,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
       SnackBar(
         content: Text(
           'Scanning Drive and building album covers...',
-          style: GoogleFonts.inter(
+          style: _interStyle(
               color: Colors.white, fontWeight: FontWeight.w600),
         ),
         backgroundColor: _pink,
@@ -6370,7 +7493,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
         SnackBar(
           content: Text(
             'Scan complete! Found ${discovered.length} albums.',
-            style: GoogleFonts.inter(
+            style: _interStyle(
                 color: Colors.black, fontWeight: FontWeight.w800),
           ),
           backgroundColor: _accentDefault,
@@ -6403,9 +7526,10 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
   ) async {
     final startedAt = DateTime.now();
     final foldersVisited = await crawlFolderTree(
-      (id, name) => _crawlFolderInto(api, id, name, discovered),
+      (id, name, parentId) =>
+          _crawlFolderInto(api, id, name, parentId, discovered),
       roots: [
-        [folderId, folderName]
+        [folderId, folderName, '']
       ],
       workers: _crawlWorkers,
       onError: (id, error) =>
@@ -6421,6 +7545,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     drive.DriveApi api,
     String folderId,
     String folderName,
+    String parentId,
     Map<String, Map<String, String>> discovered,
   ) async {
     String? pageToken;
@@ -6458,25 +7583,21 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     } while (pageToken != null);
 
     if (containsAudio) {
-      final baseAlbumName = folderName
-          .replaceAll(
-            RegExp(
-              r'[\s\-\(\[\]]*(disc|cd)\.?\s*\d+[\s\-\)\[\]]*',
-              caseSensitive: false,
-            ),
-            '',
-          )
-          .trim();
+      // Grouped by the album's folder, never by its name: two albums can
+      // share a name, and a folder called "Disc 2" used to strip down to
+      // an empty key that absorbed folders from other albums.
+      final groupKey = albumGroupKey(folderId, folderName, parentId);
+      final albumName = albumDisplayName(folderName);
 
       String finalCover = localCoverUrl ?? '';
 
-      if (discovered.containsKey(baseAlbumName)) {
-        discovered[baseAlbumName]!['id'] =
-            '${discovered[baseAlbumName]!['id']!},$folderId';
+      if (discovered.containsKey(groupKey)) {
+        discovered[groupKey]!['id'] =
+            '${discovered[groupKey]!['id']!},$folderId';
 
-        if (discovered[baseAlbumName]!['cover']!.isEmpty &&
+        if (discovered[groupKey]!['cover']!.isEmpty &&
             finalCover.isNotEmpty) {
-          discovered[baseAlbumName]!['cover'] = finalCover;
+          discovered[groupKey]!['cover'] = finalCover;
         }
       } else {
         // Do not call online cover APIs while crawling Drive. That made the
@@ -6484,9 +7605,9 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
         // preferred source anyway. The manual "Refresh cover" action still
         // uses online lookup as a fallback when needed.
 
-        discovered[baseAlbumName] = {
+        discovered[groupKey] = {
           'id': folderId,
-          'name': baseAlbumName.isEmpty ? folderName : baseAlbumName,
+          'name': albumName.isEmpty ? folderName : albumName,
           'cover': finalCover,
           'dateAdded': DateTime.now().millisecondsSinceEpoch.toString(),
         };
@@ -6497,7 +7618,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     for (final sub in subFolders) {
       final subId = DriveUtils.effectiveId(sub);
       if (subId != null) {
-        children.add([subId, sub.name ?? 'Unknown']);
+        children.add([subId, sub.name ?? 'Unknown', folderId]);
       }
     }
     return children;
@@ -6835,7 +7956,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
         await _saveKnownTrackDurations();
         await _saveLibraryTrackIndex();
         _invalidateLibraryBrowseCache();
-        if (mounted && _viewingAlbum?['id'] == normalizedAlbumId) {
+        if (mounted && _viewingAlbum != null) {
           setState(() {});
         }
       }
@@ -6857,26 +7978,76 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
       final token = bearer.substring(7);
 
       var changed = false;
-      var batchedUiUpdates = 0;
+      // Bounded so one slow album cannot grind on forever.
+      var probeBudget = 12;
       final client = http.Client();
       try {
+        final pending = <drive.File>[];
         for (final track in driveMissingTracks) {
+          if (_durationMsForTrack(track) != null) continue;
+          pending.add(track);
+        }
+
+        // Tag headers are independent, so read them a few at a time instead of
+        // one per second: an album used to take 10-15 s to fill in.
+        const tagConcurrency = 4;
+        final withoutTags = <drive.File>[];
+        for (var i = 0; i < pending.length; i += tagConcurrency) {
+          final chunk = pending.sublist(
+            i,
+            math.min(i + tagConcurrency, pending.length),
+          );
+          var chunkChanged = false;
+          await Future.wait(chunk.map((track) async {
+            final trackId = DriveUtils.effectiveId(track);
+            if (trackId == null || trackId.isEmpty) return;
+            TrackReadResult? fastResult;
+            try {
+              fastResult = await FastTagReader.read(
+                file: track,
+                token: token,
+                readCover: false,
+                client: client,
+              );
+            } catch (_) {
+              return;
+            }
+            final durationMs =
+                _validDurationMsFromValue(fastResult?.duration?.inMilliseconds);
+            if (durationMs == null) {
+              withoutTags.add(track);
+              return;
+            }
+            _storeDurationForTrackId(
+              trackId,
+              durationMs,
+              persist: false,
+              refreshVisibleAlbum: false,
+            );
+            changed = true;
+            chunkChanged = true;
+            filled++;
+            _verboseScanLog(
+                'AlbumDurationHydration cached track=$trackId durationMs=$durationMs');
+          }));
+          if (chunkChanged && mounted && _viewingAlbum != null) {
+            setState(() {});
+          }
+        }
+
+        // Drive audio often has no usable header length (moov at the end, VBR
+        // without Xing). The platform extractor still resolves it, so probe
+        // those one at a time and remember the answer.
+        for (final track in withoutTags) {
+          if (probeBudget <= 0) break;
+          if (_durationMsForTrack(track) != null) continue;
+          probeBudget--;
+          final probed = await _getDurationWithTemporaryPlayer(track, token);
+          final durationMs =
+              _validDurationMsFromValue(probed?.inMilliseconds);
+          if (durationMs == null) continue;
           final trackId = DriveUtils.effectiveId(track);
           if (trackId == null || trackId.isEmpty) continue;
-
-          final existing = _durationMsForTrack(track);
-          if (existing != null) continue;
-
-          final fastResult = await FastTagReader.read(
-            file: track,
-            token: token,
-            readCover: false,
-            client: client,
-          );
-          final durationMs =
-              _validDurationMsFromValue(fastResult?.duration?.inMilliseconds);
-          if (durationMs == null) continue;
-
           _storeDurationForTrackId(
             trackId,
             durationMs,
@@ -6885,16 +8056,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
           );
           changed = true;
           filled++;
-          batchedUiUpdates++;
-          _verboseScanLog(
-              'AlbumDurationHydration cached track=$trackId durationMs=$durationMs');
-
-          if (batchedUiUpdates >= 6 &&
-              mounted &&
-              _viewingAlbum?['id'] == normalizedAlbumId) {
-            batchedUiUpdates = 0;
-            setState(() {});
-          }
+          if (mounted && _viewingAlbum != null) setState(() {});
         }
       } finally {
         client.close();
@@ -6904,7 +8066,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
         await _saveKnownTrackDurations();
         await _saveLibraryTrackIndex();
         _invalidateLibraryBrowseCache();
-        if (mounted && _viewingAlbum?['id'] == normalizedAlbumId) {
+        if (mounted && _viewingAlbum != null) {
           setState(() {});
         }
       }
@@ -7000,25 +8162,51 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
 
   Future<void> _playCurrentAlbum({bool shuffle = false}) async {
     if (_albumTracks.isEmpty) return;
-
-    final tracks = _sortTracksForAlbum(_albumTracks);
-    if (shuffle && tracks.length > 1) {
-      tracks.shuffle(math.Random());
+    final perfSw = Stopwatch()..start();
+    // A double tap must not start two loads. Time-bounded only, so nothing can
+    // ever stay "busy": the old flag could stick behind a slow load.
+    final now = DateTime.now();
+    final lastTap = _albumPlayTapAt;
+    if (lastTap != null &&
+        now.difference(lastTap) < const Duration(milliseconds: 500)) {
+      return;
     }
+    _albumPlayTapAt = now;
 
-    setState(() => _albumTracks = tracks);
+    // Already in album order (sorted when the album loaded); sorting again on
+    // every tap cost a metadata lookup per comparison.
+    final tracks = _albumTracks;
+    // Shuffle decides the play order only. The album keeps its running order
+    // on screen, the way Shuffle play behaves everywhere else.
+    var playOrder = shuffle && tracks.length > 1
+        ? (List<drive.File>.of(tracks)..shuffle(math.Random()))
+        : tracks;
+
+    // Shuffle must not land on the track that is already playing: that read as
+    // "shuffle does nothing".
+    if (shuffle && playOrder.length > 1) {
+      final currentKey =
+          _nowPlaying.track == null ? '' : _trackKey(_nowPlaying.track!);
+      if (currentKey.isNotEmpty && _trackKey(playOrder.first) == currentKey) {
+        final rotated = List<drive.File>.of(playOrder)..removeAt(0);
+        rotated.add(playOrder.first);
+        playOrder = rotated;
+      }
+    }
 
     final albumId = _viewingAlbum?['id'] ?? '';
     final coverUrl =
         _viewingAlbum?['cover'] ?? _libraryBrain[albumId]?['cover'] ?? '';
 
     await _playSong(
-      tracks.first,
-      queue: tracks,
+      playOrder.first,
+      queue: playOrder,
       idx: 0,
       coverUrl: coverUrl,
       colors: _safeColors(_currentDynamicColors),
     );
+    debugPrint('[Perf] albumTap shuffle=$shuffle '
+        'tracks=${playOrder.length} total=${perfSw.elapsedMilliseconds}ms');
   }
 
   // ── Drive Explorer ────────────────────────────────────────────────────────
@@ -7409,7 +8597,20 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     return (_libraryTrackIndex[currentId]?['albumId'] ?? '').trim();
   }
 
+  drive.File? _lastResolvedMiniTrack;
+
   drive.File? _resolveMiniPlayerTrack() {
+    final resolved = _resolveMiniPlayerTrackLive();
+    if (resolved != null) {
+      _lastResolvedMiniTrack = resolved;
+      return resolved;
+    }
+    // Mid-switch there can be a frame with no track; showing nothing there
+    // is what made the bar blink.
+    return _lastResolvedMiniTrack;
+  }
+
+  drive.File? _resolveMiniPlayerTrackLive() {
     final current = _nowPlaying.currentTrack ?? _nowPlaying.track;
     if (current != null) return current;
 
@@ -7476,6 +8677,89 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     return cleaned;
   }
 
+  /// Persists where playback is so a cold start can pick it up. Only writes
+  /// when the track changed or the position moved, so the timer is cheap.
+  void _savePlaybackCheckpoint({bool force = false}) {
+    final track = _nowPlaying.currentTrack ?? _nowPlaying.track;
+    if (track == null) return;
+
+    final queue = _nowPlaying.queue;
+    final index = _nowPlaying.queueIndex;
+    if (queue.isEmpty || index < 0 || index >= queue.length) return;
+
+    final position =
+        _player.audioSource == null ? _lastCheckpointPosition : _player.position;
+    final trackId = _trackKey(track);
+
+    if (!force &&
+        trackId == _lastCheckpointTrackId &&
+        (position - _lastCheckpointPosition).abs() <
+            const Duration(seconds: 5)) {
+      return;
+    }
+
+    _lastCheckpointTrackId = trackId;
+    _lastCheckpointPosition = position;
+
+    unawaited(PlaybackCheckpoint(
+      queue: List<drive.File>.from(queue),
+      index: index,
+      positionMs: position.inMilliseconds,
+      shuffle: _nowPlaying.shuffleEnabled,
+      repeatOne: _nowPlaying.repeatOne,
+      coverUrl: _nowPlaying.currentCoverUrl,
+    ).save());
+  }
+
+  void _syncPlaybackCheckpointTimer() {
+    if (_player.playing) {
+      _playbackCheckpointTimer ??= Timer.periodic(
+        const Duration(seconds: 10),
+        (_) => _savePlaybackCheckpoint(force: true),
+      );
+      return;
+    }
+
+    _playbackCheckpointTimer?.cancel();
+    _playbackCheckpointTimer = null;
+    _savePlaybackCheckpoint(force: true);
+  }
+
+  /// Puts the last session back on screen: queue, track and position, with the
+  /// source loaded paused so the very first tap on play continues where the
+  /// app was closed. Nothing is downloaded for this.
+  Future<void> _restorePlaybackCheckpoint() async {
+    if (_nowPlaying.hasCurrentTrack) return;
+
+    final checkpoint = await PlaybackCheckpoint.load();
+    final track = checkpoint?.track;
+    if (checkpoint == null || track == null || !mounted) return;
+
+    _nowPlaying.shuffleEnabled = checkpoint.shuffle;
+    _nowPlaying.repeatOne = checkpoint.repeatOne;
+    _nowPlaying.setTrack(
+      track,
+      checkpoint.queue,
+      checkpoint.index,
+      coverUrl: checkpoint.coverUrl,
+    );
+    _lastCheckpointTrackId = _trackKey(track);
+    _lastCheckpointPosition = Duration(milliseconds: checkpoint.positionMs);
+    setState(() {});
+
+    if (!DriveUtils.isLocalFile(track) && _user == null) return;
+
+    await _playSong(
+      track,
+      queue: checkpoint.queue,
+      idx: checkpoint.index,
+      coverUrl: checkpoint.coverUrl,
+      autoPlay: false,
+      allowDownload: false,
+      startAt: _lastCheckpointPosition,
+    );
+  }
+
   Future<void> _playSong(
     drive.File file, {
     List<drive.File>? queue,
@@ -7484,6 +8768,8 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     List<Color>? colors,
     bool autoPlay = true,
     String? triggerReason,
+    Duration startAt = Duration.zero,
+    bool allowDownload = true,
   }) async {
     _ensureAudioServicePlayerAttached();
     final fileId = DriveUtils.effectiveId(file);
@@ -7491,11 +8777,49 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     final isLocalTrack = DriveUtils.isLocalFile(file);
     if (!isLocalTrack && _user == null) return;
 
+    final wantedKey = _trackKey(file);
+    // Tapping the same track again while it is still loading is a double tap,
+    // not a new command. It used to stop the load it had just started, which
+    // surfaced as "playback error: connection aborted" and queued a second
+    // Drive download for the same file. This runs before the request serial is
+    // bumped, so the load already in flight still sees itself as current and
+    // clears the flag when it finishes.
+    // Only an immediate repeat counts as a double tap; a deliberate second tap
+    // later still restarts the track.
+    final since = _playInFlightSince;
+    final stillLoading = since != null &&
+        DateTime.now().difference(since) <
+            const Duration(milliseconds: 1200);
+    if (_playInFlight && _playInFlightKey == wantedKey && stillLoading) {
+      debugPrint('Infame _playSong ignored duplicate tap for $wantedKey');
+      return;
+    }
+    // Tapping the track that is already loaded restarts it from the top: seek
+    // instead of reloading, which is instant and costs no network.
+    final currentKey =
+        _nowPlaying.track == null ? '' : _trackKey(_nowPlaying.track!);
+    if (autoPlay &&
+        startAt == Duration.zero &&
+        currentKey.isNotEmpty &&
+        currentKey == wantedKey &&
+        _player.audioSource != null) {
+      try {
+        await _player.seek(Duration.zero);
+        if (!_player.playing) await _player.play();
+      } catch (e) {
+        debugPrint('Infame _playSong restart failed: $e');
+      }
+      return;
+    }
+
+    _playInFlight = true;
+    _playInFlightKey = wantedKey;
+    _playInFlightSince = DateTime.now();
+
     final requestSerial = ++_playRequestSerial;
     final activeQueue = _cleanPlaybackQueue(queue, file);
     debugPrint(
         'Queue set from album length=${activeQueue.length} index=${idx ?? 0}');
-    final wantedKey = _trackKey(file);
 
     var activeIndex = -1;
     if (idx != null &&
@@ -7518,6 +8842,14 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
       idx: activeIndex,
       fallbackCoverUrl: coverUrl,
     );
+
+    final perfSw = Stopwatch()..start();
+    final perfTotalSw = Stopwatch()..start();
+    final perfLaps = <String>[];
+    void lap(String name) {
+      perfLaps.add('$name=${perfSw.elapsedMilliseconds}');
+      perfSw.reset();
+    }
 
     try {
       _changingTrack = true;
@@ -7558,10 +8890,15 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
       }());
       _syncAudioServicePlaybackState();
       _saveLastPlayed(activeFile, coverUrl: resolvedCoverUrl);
+      // Metadata (a network tag read) used to be awaited here, in front of the
+      // audio load: it is what made a song tap feel like it lagged. It still
+      // runs, it just no longer sits between the tap and the sound.
       if (isLocalTrack) {
-        _loadMetadataForLocal(activeFile, albumRecord: _viewingAlbum);
+        unawaited(_loadMetadataForLocal(activeFile,
+            albumRecord: _viewingAlbum));
       } else {
-        _loadMetadataFor(activeFile, token, albumRecord: _viewingAlbum);
+        unawaited(_loadMetadataFor(activeFile, token,
+            albumRecord: _viewingAlbum));
       }
 
       final knownSourceLength = int.tryParse(activeFile.size ?? '') ??
@@ -7571,8 +8908,14 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
       // streaming source when nothing could be cached in time.
       final cachedAudio = isLocalTrack
           ? null
-          : await TrackAudioCache.instance.ensureCurrent(activeFile, token);
+          : allowDownload
+              // Only wait for a download that is nearly done; anything slower
+              // streams now and keeps caching in the background.
+              ? await TrackAudioCache.instance.ensureCurrent(activeFile, token,
+                  budget: const Duration(milliseconds: 450))
+              : await TrackAudioCache.instance.cachedFile(activeFile);
       if (requestSerial != _playRequestSerial) return;
+      lap('cache');
 
       final source = isLocalTrack
           ? AudioSource.uri(DriveUtils.localAudioUri(activeFile)!)
@@ -7592,6 +8935,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
       );
       _durationCacheTrackKey = '';
       await _player.stop();
+      lap('stop');
       if (requestSerial != _playRequestSerial) return;
 
       await _player
@@ -7604,7 +8948,11 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
         rethrow;
       }
       if (requestSerial != _playRequestSerial) return;
+      lap('source');
 
+      if (startAt > Duration.zero) {
+        await _player.seek(startAt);
+      }
       _durationCacheTrackKey = _trackKey(activeFile);
       _cacheCurrentPlaybackDuration(_player.duration);
 
@@ -7617,30 +8965,64 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
         if (triggerReason != null) {
           debugPrint('AutoAdvance calling player.play after load');
         }
-        await _player.play();
+        // Deliberately not awaited. just_audio's play() completes only once
+        // audio is actually rolling — measured at 2.0 s, 6.4 s and 660 ms on
+        // this phone. Awaiting it kept the request "in flight" for that whole
+        // time and made the next tap get swallowed.
+        final playing = _player.play();
+        lap('playStart');
         if (triggerReason != null) {
+          await playing;
           unawaited(_ensureAutoAdvancedTrackAudiblyStarts(
             requestSerial,
             _trackKey(activeFile),
+          ));
+        } else {
+          unawaited(playing.then<void>(
+            (_) => debugPrint(
+                '[Perf] audio rolling after ${perfTotalSw.elapsedMilliseconds}ms'),
+            onError: (Object e, StackTrace _) =>
+                debugPrint('Infame play() failed: $e'),
           ));
         }
       }
       await Future<void>.delayed(Duration.zero);
       _infameAudioHandler?.syncPlaybackStateFromPlayer();
       _syncAudioServicePlaybackState();
-      _recordPlay(activeFile, coverUrl: resolvedCoverUrl);
+      unawaited(_recordPlay(activeFile, coverUrl: resolvedCoverUrl));
       if (triggerReason != null) {
         debugPrint(
             'AutoAdvance completed next started playing=${_player.playing}');
       }
       debugPrint(
           'Infame playback -> index=$activeIndex/${activeQueue.length} id=$activeFileId name=${activeFile.name}');
+      debugPrint('[Perf] play ${perfLaps.join(' ')} '
+          'total=${perfTotalSw.elapsedMilliseconds}ms');
     } catch (e, st) {
+      if (requestSerial != _playRequestSerial) {
+        // A newer tap took over, so this load's abort is expected. Reporting it
+        // is what turned rapid taps into a pile of error toasts.
+        debugPrint('Infame _playSong superseded by a newer request: $e');
+        return;
+      }
       debugPrint('Infame _playSong failed: $e');
       debugPrint('$st');
+      debugPrint('[Perf] play failed ${perfLaps.join(' ')} '
+          'total=${perfTotalSw.elapsedMilliseconds}ms');
       _showError('Playback error: $e');
+      // A failed source can leave the player wedged; stop it so the next tap
+      // starts from a clean state instead of failing again.
+      try {
+        await _player.stop();
+      } catch (_) {}
+      _durationCacheTrackKey = '';
     } finally {
       _changingTrack = false;
+      // Always cleared: a newer request that took over must not be able to
+      // leave this flag stuck and silently block a later tap on the same track.
+      _playInFlight = false;
+      _playInFlightKey = '';
+      _playInFlightSince = null;
     }
   }
 
@@ -7897,8 +9279,9 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
         queue.indexWhere((track) => _trackKey(track) == currentKey);
     _nowPlaying.queue = queue;
     _nowPlaying.queueIndex = nextCurrentIndex < 0 ? 0 : nextCurrentIndex;
+    // refresh() already rebuilds the queue and player; a setState here
+    // re-laid out the whole now playing screen for one row.
     _nowPlaying.refresh();
-    if (mounted) setState(() {});
   }
 
   void _clearUpcomingQueue() {
@@ -7991,7 +9374,12 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
 
   void _searchSetState(VoidCallback fn) => setState(fn);
 
-  void _librarySetState(VoidCallback fn) => setState(fn);
+  void _librarySetState(VoidCallback fn) {
+    setState(fn);
+    // Pushed library section routes listen to this so search, sort and density
+    // changes rebuild them too.
+    _libraryUiVersion.value++;
+  }
 
   void _mainShellSetState(VoidCallback fn) => setState(fn);
 

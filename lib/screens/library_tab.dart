@@ -117,14 +117,23 @@ extension BuildLibraryTabExtension on _MainScreenState {
         _albums.where((album) => _libraryAlbumMatches(album, query)).toList();
 
     visibleAlbums.sort((a, b) {
-      final an = _libraryAlbumTitle(a).toLowerCase();
-      final bn = _libraryAlbumTitle(b).toLowerCase();
       if (_librarySortMode == 'artist') {
         final aa = _libraryAlbumArtist(a).toLowerCase();
         final ba = _libraryAlbumArtist(b).toLowerCase();
         final byArtist = aa.compareTo(ba);
         if (byArtist != 0) return byArtist;
       }
+      final at = _libraryAlbumListTitle(a);
+      final bt = _libraryAlbumListTitle(b);
+      // Numbers, punctuation and non-Latin titles form one "#" group at the
+      // top: they used to be scattered between the letters (one heading per
+      // digit or Japanese character) and, once grouped, sat past Z where they
+      // were easy to miss.
+      final aBucket = _libraryAlbumLetter(at) == '#' ? 0 : 1;
+      final bBucket = _libraryAlbumLetter(bt) == '#' ? 0 : 1;
+      if (aBucket != bBucket) return aBucket.compareTo(bBucket);
+      final an = at.toLowerCase();
+      final bn = bt.toLowerCase();
       if (_librarySortMode == 'za') return bn.compareTo(an);
       return an.compareTo(bn);
     });
@@ -193,8 +202,11 @@ extension BuildLibraryTabExtension on _MainScreenState {
         scrollKey: scrollKey,
       );
 
-  ({Map<String, List<Map<String, String>>> grouped, List<String> names})
-      _cachedVisibleArtistsForQuery(String query) {
+  ({
+    Map<String, List<Map<String, String>>> grouped,
+    List<String> names,
+    Map<String, int> albumCounts
+  }) _cachedVisibleArtistsForQuery(String query) {
     final cacheKey = [
       query,
       _libraryViewMode,
@@ -204,11 +216,27 @@ extension BuildLibraryTabExtension on _MainScreenState {
     if (_cachedLibraryArtistsKey == cacheKey) {
       return (
         grouped: _cachedLibraryArtists,
-        names: _cachedVisibleLibraryArtists
+        names: _cachedVisibleLibraryArtists,
+        albumCounts: _cachedLibraryArtistAlbumCounts
       );
     }
 
-    final artists = <String, List<Map<String, String>>>{};
+    // Tracks and albums are folded into one bucket per *normalised* artist, so
+    // "Slum Village" and "SLUM VILLAGE" (or "K.A.A.N." and "K.A.A.N") stop
+    // showing as two artists that both list the same albums.
+    final buckets = <String, List<Map<String, String>>>{};
+    final votes = <String, Map<String, int>>{};
+
+    void addArtist(String rawName, Map<String, String>? record) {
+      final name = _normalizeArtistText(rawName);
+      final key = _normalizedArtistKey(name);
+      if (key.isEmpty) return;
+      final tally = votes.putIfAbsent(key, () => <String, int>{});
+      tally[name] = (tally[name] ?? 0) + 1;
+      final bucket = buckets.putIfAbsent(key, () => <Map<String, String>>[]);
+      if (record != null) bucket.add(record);
+    }
+
     for (final record in _libraryTrackIndex.values) {
       final albumId = record['albumId'] ?? '';
       final brain = albumId.isNotEmpty ? _libraryBrain[albumId] : null;
@@ -218,12 +246,33 @@ extension BuildLibraryTabExtension on _MainScreenState {
         albumName: record['albumName'] ?? brain?['displayName'] ?? '',
       );
       if (artist.isEmpty) continue;
-      artists.putIfAbsent(artist, () => []);
-      artists[artist]!.add(record);
+      addArtist(artist, record);
     }
 
-    final artistNames = artists.keys.toList();
-    final visibleArtists = artistNames
+    // The track index only knows artists from albums you have opened, which
+    // left most of the library missing from Artists. The album index resolves
+    // an artist for every album in one pass (see _albumArtistTitleIndex), so
+    // fold those in and count albums per artist.
+    final albumIndex = _albumArtistTitleIndex();
+    final albumCountsByKey = <String, int>{};
+    for (final entry in albumIndex.values) {
+      final albumArtist = entry.artist.trim();
+      if (albumArtist.isEmpty) continue;
+      addArtist(albumArtist, null);
+      final key = _normalizedArtistKey(albumArtist);
+      albumCountsByKey[key] = (albumCountsByKey[key] ?? 0) + 1;
+    }
+
+    final artists = <String, List<Map<String, String>>>{};
+    final albumCounts = <String, int>{};
+    buckets.forEach((key, records) {
+      final display = _artistDisplayName(key, votes[key] ?? const <String, int>{});
+      artists.putIfAbsent(display, () => <Map<String, String>>[]).addAll(records);
+      albumCounts[display] =
+          (albumCounts[display] ?? 0) + (albumCountsByKey[key] ?? 0);
+    });
+
+    final visibleArtists = artists.keys
         .where((artist) =>
             query.isEmpty ||
             artist.toLowerCase().contains(query) ||
@@ -235,13 +284,36 @@ extension BuildLibraryTabExtension on _MainScreenState {
     _cachedLibraryArtistsKey = cacheKey;
     _cachedLibraryArtists = artists;
     _cachedVisibleLibraryArtists = visibleArtists;
-    return (grouped: artists, names: visibleArtists);
+    _cachedLibraryArtistAlbumCounts = albumCounts;
+    return (
+      grouped: artists,
+      names: visibleArtists,
+      albumCounts: albumCounts
+    );
+  }
+
+  /// Display name for an artist bucket: a hand-typed name wins, otherwise the
+  /// most used spelling (ties go to the one with capitals: "Slum Village"
+  /// rather than "slum village").
+  String _artistDisplayName(String key, Map<String, int> votes) {
+    final renamed = ArtistOverrideStore.nameForKey(key);
+    if (renamed.isNotEmpty) return renamed;
+
+    String best = '';
+    var bestScore = -1.0;
+    votes.forEach((name, count) {
+      final capitals = name.replaceAll(RegExp(r'[^A-Z]'), '').length;
+      final score = count + capitals / 1000;
+      if (score > bestScore) {
+        bestScore = score;
+        best = name;
+      }
+    });
+    return best.isEmpty ? key : best;
   }
 
   Widget _buildArtistsView(List<Color> colors, String query, Color bgColor) =>
       _buildArtistsViewFromPart(colors, query, bgColor);
 
   Widget buildLibraryTab() => buildLibraryTabFromPart();
-
-  Widget _buildLibraryModeRow() => _buildLibraryModeRowFromPart();
 }

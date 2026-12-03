@@ -268,3 +268,35 @@ Color? _colorFromHex(String value) {
   if (parsed == null) return null;
   return Color(parsed);
 }
+
+// ─── Cached Inter text styles ────────────────────────────────────────────────
+// GoogleFonts.inter() builds a fresh TextStyle on every call (211 of them in
+// this app), which showed up as build-thread spikes. TextStyles are immutable,
+// so one instance per combination is enough.
+final Map<String, TextStyle> _interStyleCache = <String, TextStyle>{};
+
+TextStyle _interStyle({
+  double? fontSize,
+  FontWeight? fontWeight,
+  Color? color,
+  double? height,
+  double? letterSpacing,
+}) {
+  // Color.toString() is "Instance of 'Color'" on this SDK, so interpolating
+  // the colour made every key identical: the first style won and every later
+  // caller got its colour (that is why Shuffle was black on a dark pill).
+  final key = '$fontSize|${fontWeight?.index}|${color?.toARGB32()}|$height|$letterSpacing';
+  final cached = _interStyleCache[key];
+  if (cached != null) return cached;
+  // GoogleFonts caches the TextStyle it hands back, and colour can leak
+  // between callers with identical size/weight. Paint colour last.
+  final base = GoogleFonts.inter(
+    fontSize: fontSize,
+    fontWeight: fontWeight,
+    height: height,
+    letterSpacing: letterSpacing,
+  );
+  final style = color == null ? base : base.copyWith(color: color);
+  if (_interStyleCache.length > 900) _interStyleCache.clear();
+  return _interStyleCache[key] = style;
+}

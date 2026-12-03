@@ -116,4 +116,42 @@ void main() {
       expect(() => store.forgetIds(['missing', 'also-missing']), returnsNormally);
     });
   });
+
+  group('resuming a paused scan', () {
+    TrackMetadata tagged(String title) => TrackMetadata(
+          title: title,
+          artist: 'A',
+          modifiedTime: '2024-05-01T10:00:00.000Z',
+          size: '100',
+        );
+
+    test('work a paused run checkpointed is skipped by the next run',
+        () async {
+      final scanned = _file('t1');
+
+      final pausedRun = TrackMetadataStore();
+      await pausedRun.put(scanned, tagged('Scanned'));
+      await pausedRun.persistNow();
+
+      // A resume starts from an empty store loaded from disk, which is what a
+      // restart after a pause looks like.
+      final resumedRun = TrackMetadataStore();
+      await resumedRun.load();
+
+      expect(resumedRun.peekFresh(scanned), isNotNull);
+      expect(resumedRun.peekFresh(_file('t1', size: '200')), isNull,
+          reason: 'a file edited meanwhile still has to be read again');
+    });
+
+    test('a resumed run does not re-read tracks it never reached', () async {
+      final pausedRun = TrackMetadataStore();
+      await pausedRun.put(_file('done'), tagged('Done'));
+      await pausedRun.persistNow();
+
+      final resumedRun = TrackMetadataStore();
+      await resumedRun.load();
+
+      expect(resumedRun.peekFresh(_file('never-reached')), isNull);
+    });
+  });
 }

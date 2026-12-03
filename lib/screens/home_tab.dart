@@ -158,7 +158,7 @@ extension BuildHomeTabExtension on _MainScreenState {
                       sliver: SliverToBoxAdapter(
                         child: Text(
                           'Recently Played',
-                          style: GoogleFonts.inter(
+                          style: _interStyle(
                             color: glowColor,
                             fontSize: 20,
                             fontWeight: FontWeight.w800,
@@ -187,7 +187,7 @@ extension BuildHomeTabExtension on _MainScreenState {
                       sliver: SliverToBoxAdapter(
                         child: Text(
                           'Your Library',
-                          style: GoogleFonts.inter(
+                          style: _interStyle(
                             color: glowColor,
                             fontSize: 20,
                             fontWeight: FontWeight.w800,
@@ -216,7 +216,7 @@ extension BuildHomeTabExtension on _MainScreenState {
                       sliver: SliverToBoxAdapter(
                         child: Text(
                           'Explore',
-                          style: GoogleFonts.inter(
+                          style: _interStyle(
                             color: glowColor,
                             fontSize: 20,
                             fontWeight: FontWeight.w800,
@@ -245,7 +245,7 @@ extension BuildHomeTabExtension on _MainScreenState {
                       sliver: SliverToBoxAdapter(
                         child: Text(
                           'Heavy Rotation',
-                          style: GoogleFonts.inter(
+                          style: _interStyle(
                             color: glowColor,
                             fontSize: 20,
                             fontWeight: FontWeight.w800,
@@ -311,7 +311,7 @@ class _HomeGreetingHeader extends StatelessWidget {
         Expanded(
           child: Text(
             greeting,
-            style: GoogleFonts.inter(
+            style: _interStyle(
               color: glowColor,
               fontSize: 36,
               fontWeight: FontWeight.w800,
@@ -381,7 +381,7 @@ class _HomeProgressBlock extends StatelessWidget {
                 Expanded(
                   child: Text(
                     label,
-                    style: GoogleFonts.inter(
+                    style: _interStyle(
                       color: Colors.white,
                       fontSize: 14,
                       fontWeight: FontWeight.w600,
@@ -429,7 +429,7 @@ class _HomeLoader extends StatelessWidget {
         const SizedBox(height: 16),
         Text(
           'Loading...',
-          style: GoogleFonts.inter(
+          style: _interStyle(
             color: Colors.white.withOpacity(0.6),
             fontSize: 14,
             fontWeight: FontWeight.w500,
@@ -461,7 +461,7 @@ class _HomeEmptyState extends StatelessWidget {
             const SizedBox(height: 24),
             Text(
               'No music yet',
-              style: GoogleFonts.inter(
+              style: _interStyle(
                 color: Colors.white,
                 fontSize: 24,
                 fontWeight: FontWeight.w700,
@@ -471,7 +471,7 @@ class _HomeEmptyState extends StatelessWidget {
             Text(
               'Choose Google Drive or import local files to start',
               textAlign: TextAlign.center,
-              style: GoogleFonts.inter(
+              style: _interStyle(
                 color: Colors.white.withOpacity(0.5),
                 fontSize: 14,
                 fontWeight: FontWeight.w500,
@@ -491,7 +491,7 @@ class _HomeEmptyState extends StatelessWidget {
               ),
               child: Text(
                 'Choose source',
-                style: GoogleFonts.inter(
+                style: _interStyle(
                   fontSize: 15,
                   fontWeight: FontWeight.w600,
                 ),
@@ -577,6 +577,7 @@ class _HomeHeroAlbumState extends State<_HomeHeroAlbum>
               _coverImage(
                 cover,
                 fit: BoxFit.cover,
+                cacheSize: _coverTileDecodeSize,
                 errorBuilder: (_, __, ___) => _AlbumFallbackCover(
                   name: name,
                   colors: gradient,
@@ -642,7 +643,7 @@ class _HomeHeroAlbumState extends State<_HomeHeroAlbum>
                     name,
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
-                    style: GoogleFonts.inter(
+                    style: _interStyle(
                       color: Colors.white,
                       fontSize: 32,
                       fontWeight: FontWeight.w800,
@@ -654,7 +655,7 @@ class _HomeHeroAlbumState extends State<_HomeHeroAlbum>
                     artist,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: GoogleFonts.inter(
+                    style: _interStyle(
                       color: Colors.white.withOpacity(0.8),
                       fontSize: 16,
                       fontWeight: FontWeight.w500,
@@ -781,7 +782,7 @@ class _JumpBackInSection extends StatelessWidget {
       children: [
         Text(
           'Jump back in',
-          style: GoogleFonts.inter(
+          style: _interStyle(
             color: _neonMagenta,
             fontSize: 22,
             fontWeight: FontWeight.w700,
@@ -844,6 +845,7 @@ class _JumpBackInCard extends StatelessWidget {
                         ? _coverImage(
                             cover,
                             fit: BoxFit.cover,
+                            cacheSize: _coverTileDecodeSize,
                             errorBuilder: (_, __, ___) => _AlbumFallbackCover(
                               name: title,
                               colors: gradient,
@@ -864,7 +866,7 @@ class _JumpBackInCard extends StatelessWidget {
                 title,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: GoogleFonts.inter(
+                style: _interStyle(
                   color: _neonMagenta,
                   fontSize: 14,
                   fontWeight: FontWeight.w600,
@@ -1021,6 +1023,7 @@ class _HomeAlbumTileState extends State<_HomeAlbumTile>
                       ? _coverImage(
                           cover,
                           fit: BoxFit.cover,
+                          cacheSize: _coverTileDecodeSize,
                           errorBuilder: (_, __, ___) => _AlbumFallbackCover(
                             name: name,
                             colors: gradient,
@@ -1041,7 +1044,7 @@ class _HomeAlbumTileState extends State<_HomeAlbumTile>
                 name,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: GoogleFonts.inter(
+                style: _interStyle(
                   color: Colors.white,
                   fontSize: 14,
                   fontWeight: FontWeight.w600,
@@ -1052,7 +1055,7 @@ class _HomeAlbumTileState extends State<_HomeAlbumTile>
                 artist,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: GoogleFonts.inter(
+                style: _interStyle(
                   color: Colors.white.withOpacity(0.5),
                   fontSize: 12,
                   fontWeight: FontWeight.w500,

@@ -62,7 +62,7 @@ extension _SearchWidgetsExtension on _MainScreenState {
                     const SizedBox(height: 8),
                     Text(
                       'Search songs, albums, artists and liked tracks.',
-                      style: GoogleFonts.inter(
+                      style: _interStyle(
                         color: _textSub,
                         fontSize: 13,
                         fontWeight: FontWeight.w700,
@@ -144,7 +144,7 @@ extension _SearchWidgetsExtension on _MainScreenState {
                     children: [
                       Text(
                         'No results found.',
-                        style: GoogleFonts.inter(
+                        style: _interStyle(
                           color: _textPri,
                           fontWeight: FontWeight.w900,
                         ),
@@ -157,7 +157,7 @@ extension _SearchWidgetsExtension on _MainScreenState {
                         },
                         child: Text(
                           'Clear search',
-                          style: GoogleFonts.inter(
+                          style: _interStyle(
                             color: colors[1],
                             fontWeight: FontWeight.w900,
                           ),
@@ -174,7 +174,7 @@ extension _SearchWidgetsExtension on _MainScreenState {
                   sliver: SliverToBoxAdapter(
                     child: Text(
                       'Artists',
-                      style: GoogleFonts.inter(
+                      style: _interStyle(
                         color: _isDarkMode ? Colors.white : _textPri,
                         fontSize: 18,
                         fontWeight: FontWeight.w900,
@@ -229,6 +229,7 @@ extension _SearchWidgetsExtension on _MainScreenState {
                                   artistImageUrl: _artistImageCache[
                                           _artistImageCacheKey(artist)] ??
                                       '',
+                                  resolveImage: _ensureArtistImageCached,
                                   artistAlbums: artistAlbums,
                                   artistTrackRecords: records,
                                   isDarkMode: _isDarkMode,
@@ -271,7 +272,7 @@ extension _SearchWidgetsExtension on _MainScreenState {
                                         artist,
                                         maxLines: 1,
                                         overflow: TextOverflow.ellipsis,
-                                        style: GoogleFonts.inter(
+                                        style: _interStyle(
                                           fontSize: 16,
                                           fontWeight: FontWeight.w900,
                                           color: _textPri,
@@ -280,7 +281,7 @@ extension _SearchWidgetsExtension on _MainScreenState {
                                       const SizedBox(height: 4),
                                       Text(
                                         '${records.length} songs • ${albumSet.length} albums',
-                                        style: GoogleFonts.inter(
+                                        style: _interStyle(
                                           fontSize: 12,
                                           color: _textSub,
                                           fontWeight: FontWeight.w700,
@@ -306,7 +307,7 @@ extension _SearchWidgetsExtension on _MainScreenState {
                   sliver: SliverToBoxAdapter(
                     child: Text(
                       'Albums',
-                      style: GoogleFonts.inter(
+                      style: _interStyle(
                         color: _isDarkMode ? Colors.white : _textPri,
                         fontSize: 18,
                         fontWeight: FontWeight.w900,
@@ -383,7 +384,7 @@ extension _SearchWidgetsExtension on _MainScreenState {
                                         name,
                                         maxLines: 1,
                                         overflow: TextOverflow.ellipsis,
-                                        style: GoogleFonts.inter(
+                                        style: _interStyle(
                                           fontSize: 16,
                                           fontWeight: FontWeight.w900,
                                           color: _textPri,
@@ -400,7 +401,7 @@ extension _SearchWidgetsExtension on _MainScreenState {
                                                     : 'Album • Drive',
                                         maxLines: 1,
                                         overflow: TextOverflow.ellipsis,
-                                        style: GoogleFonts.inter(
+                                        style: _interStyle(
                                           fontSize: 12,
                                           color: _textSub,
                                           fontWeight: FontWeight.w700,
@@ -426,7 +427,7 @@ extension _SearchWidgetsExtension on _MainScreenState {
                   sliver: SliverToBoxAdapter(
                     child: Text(
                       'Songs',
-                      style: GoogleFonts.inter(
+                      style: _interStyle(
                         color: _isDarkMode ? Colors.white : _textPri,
                         fontSize: 18,
                         fontWeight: FontWeight.w900,
@@ -472,7 +473,7 @@ extension _SearchWidgetsExtension on _MainScreenState {
                   sliver: SliverToBoxAdapter(
                     child: Text(
                       'Liked',
-                      style: GoogleFonts.inter(
+                      style: _interStyle(
                         color: _isDarkMode ? Colors.white : _textPri,
                         fontSize: 18,
                         fontWeight: FontWeight.w900,

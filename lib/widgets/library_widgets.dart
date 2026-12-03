@@ -20,7 +20,7 @@ class _MetadataStat extends StatelessWidget {
         children: [
           Text(
             value.toString(),
-            style: GoogleFonts.inter(
+            style: _interStyle(
               color: darkMode ? _textPri : _lightText,
               fontSize: 18,
               fontWeight: FontWeight.w900,
@@ -29,7 +29,7 @@ class _MetadataStat extends StatelessWidget {
           const SizedBox(height: 2),
           Text(
             label,
-            style: GoogleFonts.inter(
+            style: _interStyle(
               color: darkMode ? _textSub : _lightSubtext,
               fontSize: 11,
               fontWeight: FontWeight.w800,
@@ -57,7 +57,7 @@ class _SettingsSectionTitle extends StatelessWidget {
       padding: const EdgeInsets.only(bottom: 10),
       child: Text(
         title,
-        style: GoogleFonts.inter(
+        style: _interStyle(
           color: darkMode ? _textPri : _lightText,
           fontSize: 18,
           fontWeight: FontWeight.w900,
@@ -121,7 +121,7 @@ class _SettingsPrimaryButton extends StatelessWidget {
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 textAlign: TextAlign.left,
-                style: GoogleFonts.inter(
+                style: _interStyle(
                   color: foreground,
                   fontSize: 15,
                   fontWeight: FontWeight.w900,
@@ -181,7 +181,7 @@ class _SettingsInfoCard extends StatelessWidget {
               children: [
                 Text(
                   title,
-                  style: GoogleFonts.inter(
+                  style: _interStyle(
                     color: darkMode ? _textPri : _lightText,
                     fontSize: 14,
                     fontWeight: FontWeight.w900,
@@ -190,7 +190,7 @@ class _SettingsInfoCard extends StatelessWidget {
                 const SizedBox(height: 3),
                 Text(
                   subtitle,
-                  style: GoogleFonts.inter(
+                  style: _interStyle(
                     color: darkMode ? _textSub : _lightSubtext,
                     fontSize: 12,
                     fontWeight: FontWeight.w600,
@@ -261,7 +261,7 @@ class _SettingsSwitchRow extends StatelessWidget {
                 children: [
                   Text(
                     title,
-                    style: GoogleFonts.inter(
+                    style: _interStyle(
                       color: enabled
                           ? (darkMode ? _textPri : _lightText)
                           : (darkMode ? _textSub : _lightSubtext),
@@ -272,7 +272,7 @@ class _SettingsSwitchRow extends StatelessWidget {
                   const SizedBox(height: 3),
                   Text(
                     subtitle,
-                    style: GoogleFonts.inter(
+                    style: _interStyle(
                       color: darkMode ? _textSub : _lightSubtext,
                       fontSize: 12,
                       fontWeight: FontWeight.w600,
@@ -347,7 +347,7 @@ class _SettingsActionRow extends StatelessWidget {
                   children: [
                     Text(
                       title,
-                      style: GoogleFonts.inter(
+                      style: _interStyle(
                         color: darkMode ? _textPri : _lightText,
                         fontSize: 14,
                         fontWeight: FontWeight.w900,
@@ -356,7 +356,7 @@ class _SettingsActionRow extends StatelessWidget {
                     const SizedBox(height: 3),
                     Text(
                       subtitle,
-                      style: GoogleFonts.inter(
+                      style: _interStyle(
                         color: darkMode ? _textSub : _lightSubtext,
                         fontSize: 12,
                         fontWeight: FontWeight.w600,
@@ -427,7 +427,7 @@ class _HomeActionCard extends StatelessWidget {
                     label,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: GoogleFonts.inter(
+                    style: _interStyle(
                       color: _textPri,
                       fontSize: 13,
                       fontWeight: FontWeight.w900,
@@ -438,7 +438,7 @@ class _HomeActionCard extends StatelessWidget {
                     subtitle,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: GoogleFonts.inter(
+                    style: _interStyle(
                       color: _textSub,
                       fontSize: 11,
                       fontWeight: FontWeight.w700,
@@ -470,7 +470,7 @@ class _HomeMetric extends StatelessWidget {
             value,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            style: GoogleFonts.inter(
+            style: _interStyle(
               color: _textPri,
               fontSize: 18,
               fontWeight: FontWeight.w900,
@@ -481,7 +481,7 @@ class _HomeMetric extends StatelessWidget {
             label,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            style: GoogleFonts.inter(
+            style: _interStyle(
               color: _textSub,
               fontSize: 11,
               fontWeight: FontWeight.w800,
@@ -575,7 +575,7 @@ class _HomeAlbumCardState extends State<_HomeAlbumCard> {
                               child: _coverImage(
                                 coverUrl,
                                 fit: BoxFit.cover,
-                                cacheSize: 160,
+                                cacheSize: _coverTileDecodeSize,
                                 errorBuilder: (_, __, ___) =>
                                     _AlbumFallbackCover(
                                   name: name,
@@ -595,7 +595,7 @@ class _HomeAlbumCardState extends State<_HomeAlbumCard> {
                     name,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: GoogleFonts.inter(
+                    style: _interStyle(
                       color: widget.isDarkMode ? glowColor : _lightText,
                       fontSize: 13,
                       fontWeight: FontWeight.w900,
@@ -606,7 +606,7 @@ class _HomeAlbumCardState extends State<_HomeAlbumCard> {
                     artist,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: GoogleFonts.inter(
+                    style: _interStyle(
                       color: widget.isDarkMode
                           ? glowColor.withOpacity(0.7)
                           : _lightSubtext,
@@ -637,7 +637,7 @@ class _HomeSectionHeader extends StatelessWidget {
       children: [
         Text(
           title,
-          style: GoogleFonts.inter(
+          style: _interStyle(
             color: _textPri,
             fontSize: 20,
             fontWeight: FontWeight.w900,
@@ -649,7 +649,7 @@ class _HomeSectionHeader extends StatelessWidget {
           subtitle,
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
-          style: GoogleFonts.inter(
+          style: _interStyle(
             color: _textSub,
             fontSize: 12,
             fontWeight: FontWeight.w700,
@@ -727,7 +727,7 @@ class _HomeSpotlightCard extends StatelessWidget {
                 children: [
                   Text(
                     'Tonight’s pick',
-                    style: GoogleFonts.inter(
+                    style: _interStyle(
                       color: accent,
                       fontSize: 12,
                       fontWeight: FontWeight.w900,
@@ -738,7 +738,7 @@ class _HomeSpotlightCard extends StatelessWidget {
                     name,
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
-                    style: GoogleFonts.inter(
+                    style: _interStyle(
                       color: _textPri,
                       fontSize: 23,
                       height: 1.05,
@@ -751,7 +751,7 @@ class _HomeSpotlightCard extends StatelessWidget {
                     artist.isNotEmpty ? artist : 'Drive album',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: GoogleFonts.inter(
+                    style: _interStyle(
                       color: _textSub,
                       fontSize: 13,
                       fontWeight: FontWeight.w700,
@@ -798,7 +798,7 @@ class _MiniInfoPill extends StatelessWidget {
       ),
       child: Text(
         label,
-        style: GoogleFonts.inter(
+        style: _interStyle(
           color: _textPri,
           fontSize: 11,
           fontWeight: FontWeight.w800,
@@ -876,7 +876,7 @@ class _RecentTrackPill extends StatelessWidget {
                       title,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: GoogleFonts.inter(
+                      style: _interStyle(
                         color: _textPri,
                         fontSize: 14,
                         fontWeight: FontWeight.w900,
@@ -887,7 +887,7 @@ class _RecentTrackPill extends StatelessWidget {
                       artist,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: GoogleFonts.inter(
+                      style: _interStyle(
                         color: _textSub,
                         fontSize: 12,
                         fontWeight: FontWeight.w700,
@@ -940,7 +940,7 @@ class _DiscoveryCard extends StatelessWidget {
                 children: [
                   Text(
                     'Play something forgotten',
-                    style: GoogleFonts.inter(
+                    style: _interStyle(
                       color: _textPri,
                       fontSize: 16,
                       fontWeight: FontWeight.w900,
@@ -949,7 +949,7 @@ class _DiscoveryCard extends StatelessWidget {
                   const SizedBox(height: 4),
                   Text(
                     'Shuffle from your Drive library when you do not know what to pick.',
-                    style: GoogleFonts.inter(
+                    style: _interStyle(
                       color: _textSub,
                       fontSize: 12,
                       fontWeight: FontWeight.w700,
@@ -999,7 +999,7 @@ class _ArtistChip extends StatelessWidget {
             const SizedBox(width: 8),
             Text(
               name,
-              style: GoogleFonts.inter(
+              style: _interStyle(
                 color: _textPri,
                 fontSize: 13,
                 fontWeight: FontWeight.w900,
@@ -1008,7 +1008,7 @@ class _ArtistChip extends StatelessWidget {
             const SizedBox(width: 7),
             Text(
               count,
-              style: GoogleFonts.inter(
+              style: _interStyle(
                 color: _textSub,
                 fontSize: 12,
                 fontWeight: FontWeight.w800,
@@ -1100,7 +1100,7 @@ class _AlbumGridCard extends StatelessWidget {
                   name,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: GoogleFonts.inter(
+                  style: _interStyle(
                     fontWeight: FontWeight.w800,
                     fontSize: 14,
                     color: glowColor,
@@ -1117,7 +1117,7 @@ class _AlbumGridCard extends StatelessWidget {
                               : 'Album',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: GoogleFonts.inter(
+                  style: _interStyle(
                       color: glowColor.withOpacity(0.7),
                       fontSize: 12,
                       fontWeight: FontWeight.w600),
@@ -1162,7 +1162,7 @@ class _AlbumFallbackCover extends StatelessWidget {
       child: Center(
         child: Text(
           letter,
-          style: GoogleFonts.inter(
+          style: _interStyle(
             fontSize: small ? 24 : 54,
             fontWeight: FontWeight.w900,
             color: Colors.white.withOpacity(0.52),
@@ -1234,8 +1234,9 @@ class _TrackGlassTileState extends State<_TrackGlassTile>
   void _handleTap() {
     HapticFeedback.lightImpact();
     setState(() => _tapped = true);
-    _tapController.forward().then((_) {
-      _tapController.reverse();
+    _tapController.forward().then((_) async {
+      await _tapController.reverse();
+      if (mounted) setState(() => _tapped = false);
     });
     widget.onTap();
   }
@@ -1255,10 +1256,14 @@ class _TrackGlassTileState extends State<_TrackGlassTile>
         final meta = DriveUtils.getTrackMeta(widget.track);
         final colors = _safeColors(_nowPlaying.dynamicColors);
         final glowColor = darkMode ? _neonPurple : _lightAccentPink;
+        // The playing track is marked by a brighter row, its weight and the
+        // equaliser icon, never by the accent: purple text on the tinted row
+        // was hard to read.
+        final activeInk = darkMode ? Colors.white : Colors.black;
         final titleColor =
-            isActive ? glowColor : (darkMode ? Colors.white : _lightText);
+            isActive ? activeInk : (darkMode ? Colors.white : _lightText);
         final subColor = isActive
-            ? glowColor.withOpacity(0.82)
+            ? activeInk.withOpacity(0.72)
             : (darkMode ? _textSub : _lightSubtext);
         final baseRowColor = darkMode
             ? Colors.white.withOpacity(0.03)
@@ -1275,14 +1280,16 @@ class _TrackGlassTileState extends State<_TrackGlassTile>
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
               decoration: BoxDecoration(
                 color: isActive
-                    ? glowColor.withOpacity(0.08)
+                    ? (darkMode
+                        ? Colors.white.withOpacity(0.12)
+                        : Colors.black.withOpacity(0.08))
                     : _tapped
                         ? glowColor.withOpacity(0.04)
                         : baseRowColor,
                 borderRadius: BorderRadius.circular(16),
                 border: Border.all(
                   color: isActive
-                      ? glowColor.withOpacity(0.25)
+                      ? activeInk.withOpacity(0.22)
                       : Colors.transparent,
                   width: 1,
                 ),
@@ -1293,8 +1300,9 @@ class _TrackGlassTileState extends State<_TrackGlassTile>
                     width: 40,
                     height: 40,
                     decoration: BoxDecoration(
-                      color:
-                          isActive ? glowColor.withOpacity(0.20) : _glassWhite,
+                      color: isActive
+                          ? activeInk.withOpacity(0.12)
+                          : _glassWhite,
                       borderRadius: BorderRadius.circular(kArtworkRadius),
                     ),
                     child: ClipRRect(
@@ -1318,7 +1326,7 @@ class _TrackGlassTileState extends State<_TrackGlassTile>
                       children: [
                         AnimatedDefaultTextStyle(
                           duration: const Duration(milliseconds: 200),
-                          style: GoogleFonts.inter(
+                          style: _interStyle(
                             fontSize: 15,
                             fontWeight: FontWeight.w700,
                             color: titleColor,
@@ -1335,7 +1343,7 @@ class _TrackGlassTileState extends State<_TrackGlassTile>
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style:
-                              GoogleFonts.inter(fontSize: 12, color: subColor),
+                              _interStyle(fontSize: 12, color: subColor),
                         ),
                       ],
                     ),
@@ -1362,8 +1370,8 @@ class _TrackGlassTileState extends State<_TrackGlassTile>
                       if ((widget.durationText ?? '').isNotEmpty)
                         Text(
                           widget.durationText!,
-                          style: GoogleFonts.inter(
-                            color: isActive ? glowColor : subColor,
+                          style: _interStyle(
+                            color: isActive ? activeInk : subColor,
                             fontSize: 12,
                             fontWeight: FontWeight.w900,
                           ),
@@ -1396,7 +1404,7 @@ class _TrackGlassTileState extends State<_TrackGlassTile>
                                         size: 18, color: _textPri),
                                     const SizedBox(width: 10),
                                     Text('Play Next',
-                                        style: GoogleFonts.inter(
+                                        style: _interStyle(
                                             color: _textPri,
                                             fontWeight: FontWeight.w700)),
                                   ],
@@ -1411,7 +1419,7 @@ class _TrackGlassTileState extends State<_TrackGlassTile>
                                         size: 18, color: _textPri),
                                     const SizedBox(width: 10),
                                     Text('Add to Queue',
-                                        style: GoogleFonts.inter(
+                                        style: _interStyle(
                                             color: _textPri,
                                             fontWeight: FontWeight.w700)),
                                   ],
@@ -1431,7 +1439,7 @@ class _TrackGlassTileState extends State<_TrackGlassTile>
   }
 }
 
-class _AlbumActionButton extends StatelessWidget {
+class _AlbumActionButton extends StatefulWidget {
   final IconData icon;
   final String label;
   final Color accent;
@@ -1447,39 +1455,87 @@ class _AlbumActionButton extends StatelessWidget {
   });
 
   @override
-  Widget build(BuildContext context) {
-    final bg = primary ? accent : Colors.white.withOpacity(0.080);
-    final fg = primary ? Colors.black : accent;
-    final border = primary ? Colors.transparent : accent.withOpacity(0.3);
+  State<_AlbumActionButton> createState() => _AlbumActionButtonState();
+}
 
+class _AlbumActionButtonState extends State<_AlbumActionButton>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _press;
+
+  @override
+  void initState() {
+    super.initState();
+    _press = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 110),
+      reverseDuration: const Duration(milliseconds: 170),
+    );
+  }
+
+  @override
+  void dispose() {
+    _press.dispose();
+    super.dispose();
+  }
+
+  void _handleTap() {
+    // A quick tap can resolve before onTapDown is ever delivered — the tap
+    // recogniser waits for the surrounding scroll view to leave the gesture
+    // arena — so a shrink driven only by onTapDown is invisible on exactly the
+    // taps people make. The pop runs from onTap too: down, then back.
+    HapticFeedback.selectionClick();
+    debugPrint('[Perf] tap ${widget.label}');
+    if (_press.value < 0.05) {
+      _press.forward(from: 0).whenComplete(() {
+        if (mounted) _press.reverse();
+      });
+    }
+    widget.onTap();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final accent = widget.accent;
+    final fg = widget.primary ? Colors.black : accent;
+    // Scale and tint are both read straight off the controller on every tick:
+    // no implicit animation to restart, nothing to miss if a frame is dropped.
     return GestureDetector(
-      onTap: onTap,
       behavior: HitTestBehavior.opaque,
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 180),
-        padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 14),
-        decoration: BoxDecoration(
-          color: bg,
-          borderRadius: BorderRadius.circular(26),
-          border: Border.all(color: border),
-          boxShadow: primary
-              ? [
-                  BoxShadow(
-                    color: accent.withOpacity(0.24),
-                    blurRadius: 22,
-                    offset: const Offset(0, 10),
-                  ),
-                ]
-              : const [],
-        ),
+      onTapDown: (_) => _press.forward(),
+      onTapUp: (_) => _press.reverse(),
+      onTapCancel: () => _press.reverse(),
+      onTap: _handleTap,
+      child: AnimatedBuilder(
+        animation: _press,
+        builder: (context, child) {
+          final eased = Curves.easeOut.transform(_press.value);
+          return Transform.scale(
+            scale: 1 - 0.09 * eased,
+            child: Container(
+              padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 14),
+              decoration: BoxDecoration(
+                color: widget.primary
+                    ? accent
+                    : Colors.white.withOpacity(0.080 + 0.11 * eased),
+                borderRadius: BorderRadius.circular(26),
+                border: Border.all(
+                  color: widget.primary
+                      ? Colors.transparent
+                      : accent.withOpacity(0.3 + 0.25 * eased),
+                ),
+              ),
+              child: child,
+            ),
+          );
+        },
         child: Row(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            Icon(icon, color: fg, size: 21),
+            Icon(widget.icon, color: fg, size: 21),
             const SizedBox(width: 8),
             Text(
-              label,
-              style: GoogleFonts.inter(
+              widget.label,
+              style: _interStyle(
                 color: fg,
                 fontSize: 14,
                 fontWeight: FontWeight.w900,
@@ -1570,7 +1626,7 @@ class _NavBarItem extends StatelessWidget {
                   label,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: GoogleFonts.inter(
+                  style: _interStyle(
                     fontSize: 8.0,
                     fontWeight: FontWeight.w800,
                     color: isDarkMode
@@ -1633,7 +1689,7 @@ class _SearchModePill extends StatelessWidget {
           label,
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
-          style: GoogleFonts.inter(
+          style: _interStyle(
             color: isDarkMode
                 ? (isSelected ? Colors.white : Colors.white.withOpacity(0.72))
                 : (isSelected
@@ -1679,7 +1735,7 @@ extension _LibrarySharedWidgetsExtension on _MainScreenState {
             controller: activeController,
             onChanged: onChanged ??
                 (value) => _librarySetState(() => _libraryQuery = value),
-            style: GoogleFonts.inter(
+            style: _interStyle(
                 color: _isDarkMode ? _textPri : _lightText,
                 fontWeight: FontWeight.w800),
             decoration: InputDecoration(
@@ -1700,43 +1756,13 @@ extension _LibrarySharedWidgetsExtension on _MainScreenState {
                     )
                   : null,
               hintText: hintText,
-              hintStyle: GoogleFonts.inter(
+              hintStyle: _interStyle(
                   color: _isDarkMode ? _textSub : _lightSubtext,
                   fontWeight: FontWeight.w700),
             ),
           ),
         ),
       ),
-    );
-  }
-}
-
-extension _LibraryModeWidgetsExtension on _MainScreenState {
-  Widget _buildLibraryModeRowFromPart() {
-    final items = <({String label, String mode})>[
-      (label: 'Albums', mode: 'albums'),
-      (label: 'Songs', mode: 'songs'),
-      (label: 'Artists', mode: 'artists'),
-      (label: 'Liked', mode: 'liked'),
-    ];
-
-    return Row(
-      children: [
-        for (var i = 0; i < items.length; i++) ...[
-          Expanded(
-            child: _LibraryModePill(
-              label: items[i].label,
-              isSelected: _libraryViewMode == items[i].mode,
-              isDarkMode: _isDarkMode,
-              onTap: () {
-                _librarySetState(() => _libraryViewMode = items[i].mode);
-                _saveUiPreferences();
-              },
-            ),
-          ),
-          if (i != items.length - 1) const SizedBox(width: 6),
-        ],
-      ],
     );
   }
 }
@@ -1758,7 +1784,7 @@ class _LibraryInfoChip extends StatelessWidget {
       ),
       child: Text(
         label,
-        style: GoogleFonts.inter(
+        style: _interStyle(
           color: Colors.white.withOpacity(0.88),
           fontSize: 11,
           fontWeight: FontWeight.w900,
@@ -1811,7 +1837,7 @@ class _LibraryModePill extends StatelessWidget {
             label,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            style: GoogleFonts.inter(
+            style: _interStyle(
               color: isDarkMode
                   ? (isSelected ? Colors.white : Colors.white.withOpacity(0.68))
                   : (isSelected
