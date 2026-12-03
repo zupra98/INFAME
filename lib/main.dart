@@ -4972,6 +4972,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     if (!confirmed) return;
 
     await _metaStore.clear();
+    await _listingStore.clear();
     _librarySearchTextCache.clear();
     for (final album in _albums) {
       album.remove('displayName');

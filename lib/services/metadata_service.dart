@@ -113,6 +113,20 @@ class TrackMetadataStore extends ChangeNotifier {
     _memoryOnly.add(id);
   }
 
+  /// Drops the cached tags of files that Drive reported as changed, so a file
+  /// whose contents were edited (a re-tag) has its tags read again even when
+  /// its album folder's own modifiedTime never moved.
+  void forgetIds(Iterable<String> ids) {
+    var removed = false;
+    for (final id in ids) {
+      _memoryOnly.remove(id);
+      if (_cache.remove(id) != null) removed = true;
+    }
+    if (!removed) return;
+    notifyListeners();
+    _schedulePersist();
+  }
+
   Future<void> clear() async {
     _persistTimer?.cancel();
     _persistTimer = null;
@@ -148,6 +162,172 @@ class TrackMetadataStore extends ChangeNotifier {
 }
 
 final _metaStore = TrackMetadataStore();
+
+// ─── Album listing cache ───────────────────────────────────────────────────
+
+/// Persisted per-album Drive listings.
+///
+/// Every entry is validated against the album folder's own Drive
+/// `modifiedTime`. Adding, removing or renaming a child bumps that timestamp,
+/// so an unchanged stamp means the folder still holds exactly the files (with
+/// exactly the same sizes and modifiedTimes) that were stored, and the listing
+/// can be reused without walking the folder again.
+class AlbumListingStore {
+  static const String _prefsKey = 'musix_album_listing_cache_v1';
+  final Map<String, Map<String, dynamic>> _cache = {};
+  bool _loaded = false;
+  Timer? _persistTimer;
+
+  /// Albums served from disk and albums re-listed during the current scan.
+  int hits = 0;
+  int misses = 0;
+
+  int get count => _cache.length;
+
+  void resetCounters() {
+    hits = 0;
+    misses = 0;
+  }
+
+  Future<void> load() async {
+    if (_loaded) return;
+    _loaded = true;
+
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_prefsKey);
+      if (raw == null || raw.isEmpty) return;
+
+      final decoded = json.decode(raw);
+      if (decoded is! Map) return;
+
+      _cache.clear();
+      decoded.forEach((key, value) {
+        if (key is String && value is Map) {
+          _cache[key] = Map<String, dynamic>.from(value);
+        }
+      });
+    } catch (_) {
+      return;
+    }
+  }
+
+  /// The stored listing for [albumKey], or null when [folderModifiedTime] no
+  /// longer matches what the listing was recorded against.
+  List<drive.File>? lookup(String albumKey, String folderModifiedTime) {
+    if (albumKey.isEmpty || folderModifiedTime.isEmpty) return null;
+
+    final entry = _cache[albumKey];
+    if (entry == null) return null;
+    if ('${entry['t'] ?? ''}' != folderModifiedTime) return null;
+
+    final files = _filesFromEntry(entry);
+    if (files == null) return null;
+
+    hits++;
+    return files;
+  }
+
+  /// The stored listing for [albumKey] without re-checking its stamp.
+  ///
+  /// Only safe when the Drive changes feed has already proved that nothing in
+  /// the account changed since the listing was recorded.
+  List<drive.File>? lookupTrusted(String albumKey) {
+    if (albumKey.isEmpty) return null;
+
+    final entry = _cache[albumKey];
+    if (entry == null) return null;
+
+    final files = _filesFromEntry(entry);
+    if (files == null) return null;
+
+    hits++;
+    return files;
+  }
+
+  List<drive.File>? _filesFromEntry(Map<String, dynamic> entry) {
+    final rows = entry['f'];
+    if (rows is! List) return null;
+
+    final files = <drive.File>[];
+    for (final row in rows) {
+      if (row is! List || row.length < 5) return null;
+      // Shortcuts were stored flattened (target id and target mime type), which
+      // is exactly what the rest of the scan resolves them to anyway.
+      files.add(
+        drive.File(
+          id: '${row[0] ?? ''}',
+          name: '${row[1] ?? ''}',
+          mimeType: '${row[2] ?? ''}',
+          size: '${row[3] ?? ''}',
+          modifiedTime: DateTime.tryParse('${row[4] ?? ''}'),
+        ),
+      );
+    }
+
+    return files;
+  }
+
+  void store(
+    String albumKey,
+    String folderModifiedTime,
+    List<drive.File> files,
+  ) {
+    if (albumKey.isEmpty || folderModifiedTime.isEmpty) return;
+
+    misses++;
+    _cache[albumKey] = {
+      't': folderModifiedTime,
+      'f': [
+        for (final file in files)
+          [
+            DriveUtils.effectiveId(file) ?? file.id ?? '',
+            file.name ?? '',
+            DriveUtils.effectiveMimeType(file) ?? file.mimeType ?? '',
+            file.size ?? '',
+            file.modifiedTime?.toIso8601String() ?? '',
+          ],
+      ],
+    };
+    _schedulePersist();
+  }
+
+  void _schedulePersist() {
+    _persistTimer?.cancel();
+    _persistTimer = Timer(const Duration(seconds: 2), () {
+      _persistTimer = null;
+      unawaited(persistNow());
+    });
+  }
+
+  Future<void> persistNow() async {
+    _persistTimer?.cancel();
+    _persistTimer = null;
+
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_prefsKey, json.encode(_cache));
+    } catch (_) {
+      return;
+    }
+  }
+
+  Future<void> clear() async {
+    _persistTimer?.cancel();
+    _persistTimer = null;
+    _cache.clear();
+    resetCounters();
+
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove(_prefsKey);
+    } catch (_) {
+      return;
+    }
+  }
+}
+
+final _listingStore = AlbumListingStore();
 
 const String _embeddedCoverScanFingerprintKey = 'embeddedCoverScanFingerprint';
 
@@ -1320,6 +1500,8 @@ class MetadataScanTaskHandler extends TaskHandler {
   Future<void> _runScan() async {
     try {
       await _metaStore.load();
+      await _listingStore.load();
+      _listingStore.resetCounters();
 
       final token =
           await FlutterForegroundTask.getData<String>(key: 'metadata_token');
@@ -1346,32 +1528,62 @@ class MetadataScanTaskHandler extends TaskHandler {
 
       final api =
           drive.DriveApi(GoogleAuthClient({'Authorization': 'Bearer $token'}));
+      // Nothing changed in Drive since the last scan? Then every cached album
+      // listing is still current and collection needs no per-album request.
+      final driveUnchanged = await _driveChangesSinceLastScanBackground(api);
+      if (_changedFileIds.isNotEmpty) {
+        _metaStore.forgetIds(_changedFileIds);
+        _changedFileIds.clear();
+      }
       final Map<String, drive.File> uniqueTracks = {};
       final Map<String, Map<String, String>> trackAlbums = {};
       final Map<String, List<drive.File>> albumTracks = {};
 
       var albumsSkipped = 0;
       var albumsCollected = 0;
+      // Collection is now a single tiny `files.get` per album when the listing
+      // cache hits, so it is latency-bound rather than bandwidth-bound: more
+      // albums in flight is what makes a rescan quick.
       final collectionController = _ScanConcurrencyController(
-        initialConcurrency: 6,
-        maxConcurrency: 10,
+        initialConcurrency: 10,
+        maxConcurrency: 16,
       );
+      final collectStart = DateTime.now();
       await _runWithConcurrency<Map<String, String>>(
         albums,
         collectionController,
         (album, albumIndex) async {
           if (_cancelled) return;
 
+          final albumKey =
+              _albumCacheKey(album, source: 'metadata_album_tracks');
           var tracks = <drive.File>[];
-          try {
-            tracks = await _fetchTracksForAlbumRecordBackground(api, album);
-          } catch (error) {
-            albumsSkipped++;
-            debugPrint(
-                'MetadataScan skip album name=${album['name']} error=$error');
+          final listingStamp = driveUnchanged
+              ? ''
+              : await _albumFoldersModifiedTimeBackground(api, albumKey);
+          final cachedListing = driveUnchanged
+              ? _listingStore.lookupTrusted(albumKey)
+              : _listingStore.lookup(albumKey, listingStamp);
+
+          if (cachedListing != null) {
+            tracks = cachedListing;
+          } else {
+            try {
+              tracks = await _fetchTracksForAlbumRecordBackground(api, album);
+              // An album with no cached listing (first run, or just after the
+              // metadata cache was cleared) still needs a real stamp, otherwise
+              // its freshly listed tracks could never be reused.
+              final stamp = listingStamp.isNotEmpty
+                  ? listingStamp
+                  : await _albumFoldersModifiedTimeBackground(api, albumKey);
+              _listingStore.store(albumKey, stamp, tracks);
+            } catch (error) {
+              albumsSkipped++;
+              debugPrint(
+                  'MetadataScan skip album name=${album['name']} error=$error');
+            }
           }
-          albumTracks[_albumCacheKey(album, source: 'metadata_album_tracks')] =
-              tracks;
+          albumTracks[albumKey] = tracks;
 
           for (final track in tracks) {
             final id = DriveUtils.effectiveId(track);
@@ -1389,6 +1601,11 @@ class MetadataScanTaskHandler extends TaskHandler {
       if (albumsSkipped > 0) {
         debugPrint('MetadataScan skipped albums=$albumsSkipped of ${albums.length}');
       }
+      final collectMs = math.max(
+          1, DateTime.now().difference(collectStart).inMilliseconds);
+      debugPrint(
+        'MetadataScan listings cached=${_listingStore.hits} fetched=${_listingStore.misses} albums=${albums.length} elapsedMs=$collectMs',
+      );
 
       final missing = uniqueTracks.values
           .where((track) => _metaStore.peekFresh(track) == null)
@@ -1574,8 +1791,11 @@ class MetadataScanTaskHandler extends TaskHandler {
 
       _enrichAlbumsBackground(albums, albumTracks);
       await _metaStore.persistNow();
+      await _listingStore.persistNow();
       await _persistAlbumsBackground(albums);
       debugPrint('UI refresh after cover scan');
+
+      if (!_cancelled) await _persistDriveChangesToken();
 
       _phase = _cancelled ? 'Cancelled' : 'Complete';
       _publish(running: false, force: true);
@@ -1586,6 +1806,131 @@ class MetadataScanTaskHandler extends TaskHandler {
       _publish(running: false, force: true);
       await FlutterForegroundTask.stopService();
     }
+  }
+
+  static const String _driveChangesTokenKey = 'musix_drive_changes_token';
+  String? _nextChangesToken;
+  final Set<String> _changedFileIds = {};
+
+  /// True when the changes feed proves nothing changed since the last scan.
+  ///
+  /// A single `changes.list` call replaces one folder probe per album. Any
+  /// error, a missing/expired token, or any pending change returns false, so
+  /// the caller falls back to validating each album on its own.
+  Future<bool> _driveChangesSinceLastScanBackground(drive.DriveApi api) async {
+    _nextChangesToken = null;
+    _changedFileIds.clear();
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      var token = prefs.getString(_driveChangesTokenKey) ?? '';
+
+      if (token.isEmpty) {
+        final start =
+            await api.changes.getStartPageToken(supportsAllDrives: true);
+        final fresh = start.startPageToken ?? '';
+        if (fresh.isNotEmpty) {
+          await prefs.setString(_driveChangesTokenKey, fresh);
+        }
+        // First run only records the starting point.
+        return false;
+      }
+
+      var sawChange = false;
+      var pageToken = token;
+      String? nextStart;
+
+      while (true) {
+        final res = await api.changes.list(
+          pageToken,
+          pageSize: 500,
+          includeItemsFromAllDrives: true,
+          supportsAllDrives: true,
+          $fields:
+              'nextPageToken,newStartPageToken,changes(fileId,removed,file(id))',
+        );
+
+        final pending = res.changes;
+        if (pending != null && pending.isNotEmpty) {
+          sawChange = true;
+          for (final change in pending) {
+            final fileId = change.fileId ?? '';
+            if (fileId.isNotEmpty) _changedFileIds.add(fileId);
+          }
+        }
+
+        final resume = res.nextPageToken ?? '';
+        if (resume.isEmpty) {
+          nextStart = res.newStartPageToken;
+          break;
+        }
+        pageToken = resume;
+      }
+
+      if (sawChange) {
+        // The per-album path below absorbs these changes; the token advances
+        // only once that scan completes.
+        _nextChangesToken = nextStart;
+        return false;
+      }
+
+      if (nextStart != null && nextStart.isNotEmpty) {
+        await prefs.setString(_driveChangesTokenKey, nextStart);
+      }
+      return true;
+    } catch (error) {
+      debugPrint('MetadataScan changes feed unavailable error=$error');
+      return false;
+    }
+  }
+
+  Future<void> _persistDriveChangesToken() async {
+    final token = _nextChangesToken;
+    _nextChangesToken = null;
+    if (token == null || token.isEmpty) return;
+
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_driveChangesTokenKey, token);
+    } catch (_) {
+      return;
+    }
+  }
+
+  /// Cheap validity stamp for a cached album listing.
+  ///
+  /// One `files.get` per folder that makes up the album — far lighter than the
+  /// full folder listing (which pages through every child and returns 100 file
+  /// objects at a time). Returns an empty string when the stamp cannot be read,
+  /// which makes the caller re-list instead of trusting stale data.
+  Future<String> _albumFoldersModifiedTimeBackground(
+    drive.DriveApi api,
+    String albumKey,
+  ) async {
+    final folderIds = albumKey
+        .split(',')
+        .map((id) => id.trim())
+        .where((id) => id.isNotEmpty)
+        .toList();
+    if (folderIds.isEmpty) return '';
+
+    final stamps = <String>[];
+    try {
+      for (final folderId in folderIds) {
+        final folder = (await api.files.get(
+          folderId,
+          $fields: 'id,modifiedTime',
+          supportsAllDrives: true,
+        )) as drive.File;
+        stamps.add(
+          '$folderId:${folder.modifiedTime?.toIso8601String() ?? ''}',
+        );
+      }
+    } catch (_) {
+      return '';
+    }
+
+    stamps.sort();
+    return stamps.join('|');
   }
 
   Future<List<drive.File>> _fetchTracksForAlbumRecordBackground(
