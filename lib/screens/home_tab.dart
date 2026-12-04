@@ -88,9 +88,44 @@ extension BuildHomeTabExtension on _MainScreenState {
     final stopwatch = Stopwatch()..start();
     final colors = _safeColors(_currentDynamicColors);
     final homeData = _cachedHomeTabData();
-    final recent = homeData.recent;
     final played = homeData.played;
-    final primaryAlbums = played.isNotEmpty ? played : recent;
+    // Searching filters the existing rows in place. The page never swaps to a
+    // separate results list, so the field keeps its text and focus and the
+    // layout does not jump between keystrokes.
+    final searchQuery = _homeSearchQuery.trim().toLowerCase();
+    final searchActive = searchQuery.isNotEmpty;
+    bool matchesSearch(Map<String, String> album) {
+      if (!searchActive) return true;
+      return _libraryAlbumTitle(album)
+              .toLowerCase()
+              .contains(searchQuery) ||
+          _libraryAlbumArtist(album).toLowerCase().contains(searchQuery);
+    }
+
+    final recentRow = searchActive
+        ? homeData.recent.where(matchesSearch).toList()
+        : homeData.recent;
+    final playedRow = searchActive
+        ? played.where(matchesSearch).toList()
+        : played;
+    final libraryRow = searchActive
+        ? homeData.library.where(matchesSearch).toList()
+        : homeData.library;
+    final exploreRow = searchActive
+        ? homeData.explore.where(matchesSearch).toList()
+        : homeData.explore;
+    final heavyRow = searchActive
+        ? homeData.heavy.where(matchesSearch).toList()
+        : homeData.heavy;
+    final noSearchResults = searchActive &&
+        recentRow.isEmpty &&
+        playedRow.isEmpty &&
+        libraryRow.isEmpty &&
+        exploreRow.isEmpty &&
+        heavyRow.isEmpty;
+    final primaryAlbums = playedRow.isNotEmpty
+        ? playedRow
+        : (recentRow.isNotEmpty ? recentRow : const <Map<String, String>>[]);
     final allAlbums = _albums;
 
     final glowColor = _isDarkMode ? Colors.white : _neonMagenta;
@@ -120,13 +155,37 @@ extension BuildHomeTabExtension on _MainScreenState {
                     child: _HomeGreetingHeader(
                       greeting: _greeting(),
                       colors: colors,
-                      onSearch: () => _selectRootTab(1),
+                      onSearch: () =>
+                          setState(() => _homeSearchOpen = true),
                       onSources: _openSourceChoiceSheetFromPart,
                       onSettings: _openSettingsSheet,
                       isDarkMode: _isDarkMode,
+                      searchOpen: _homeSearchOpen,
+                      searchController: _homeSearchController,
+                      onSearchChanged: (value) =>
+                          setState(() => _homeSearchQuery = value),
+                      onCloseSearch: () => setState(() {
+                        _homeSearchOpen = false;
+                        _homeSearchQuery = '';
+                        _homeSearchController.clear();
+                      }),
                     ),
                   ),
                 ),
+                if (noSearchResults)
+                  SliverPadding(
+                    padding: const EdgeInsets.fromLTRB(20, 28, 20, 0),
+                    sliver: SliverToBoxAdapter(
+                      child: Text(
+                        'No albums match "$_homeSearchQuery"',
+                        style: _interStyle(
+                          color: glowColor.withOpacity(0.75),
+                          fontSize: 15,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                  ),
                 if (_loadingMetadata)
                   SliverPadding(
                     padding: const EdgeInsets.fromLTRB(20, 24, 20, 0),
@@ -181,7 +240,7 @@ extension BuildHomeTabExtension on _MainScreenState {
                     ),
                   ],
                   // Your Library row
-                  if (_homeShowArtists && homeData.library.isNotEmpty) ...[
+                  if (_homeShowArtists && libraryRow.isNotEmpty) ...[
                     SliverPadding(
                       padding: const EdgeInsets.fromLTRB(20, 28, 20, 10),
                       sliver: SliverToBoxAdapter(
@@ -201,7 +260,7 @@ extension BuildHomeTabExtension on _MainScreenState {
                         child: _AnimatedSection(
                           delay: 220,
                           child: _HomeAlbumRow(
-                            albums: homeData.library,
+                            albums: libraryRow,
                             onTap: _openAlbumByBrain,
                             isDarkMode: _isDarkMode,
                           ),
@@ -210,7 +269,9 @@ extension BuildHomeTabExtension on _MainScreenState {
                     ),
                   ],
                   // Explore row (all albums shuffled)
-                  if (_homeShowDiscovery && allAlbums.length > 4) ...[
+                  if (_homeShowDiscovery &&
+                      allAlbums.length > 4 &&
+                      exploreRow.isNotEmpty) ...[
                     SliverPadding(
                       padding: const EdgeInsets.fromLTRB(20, 28, 20, 10),
                       sliver: SliverToBoxAdapter(
@@ -230,7 +291,7 @@ extension BuildHomeTabExtension on _MainScreenState {
                         child: _AnimatedSection(
                           delay: 320,
                           child: _HomeAlbumRow(
-                            albums: homeData.explore,
+                            albums: exploreRow,
                             onTap: _openAlbumByBrain,
                             isDarkMode: _isDarkMode,
                           ),
@@ -239,7 +300,7 @@ extension BuildHomeTabExtension on _MainScreenState {
                     ),
                   ],
                   // Heavy Rotation
-                  if (_homeShowDiscovery) ...[
+                  if (_homeShowDiscovery && heavyRow.isNotEmpty) ...[
                     SliverPadding(
                       padding: const EdgeInsets.fromLTRB(20, 28, 20, 10),
                       sliver: SliverToBoxAdapter(
@@ -259,7 +320,7 @@ extension BuildHomeTabExtension on _MainScreenState {
                         child: _AnimatedSection(
                           delay: 420,
                           child: _HomeAlbumRow(
-                            albums: homeData.heavy,
+                            albums: heavyRow,
                             onTap: _openAlbumByBrain,
                             isDarkMode: _isDarkMode,
                           ),
@@ -292,6 +353,10 @@ class _HomeGreetingHeader extends StatelessWidget {
   final VoidCallback onSources;
   final VoidCallback onSettings;
   final bool isDarkMode;
+  final bool searchOpen;
+  final ValueChanged<String> onSearchChanged;
+  final VoidCallback onCloseSearch;
+  final TextEditingController searchController;
 
   const _HomeGreetingHeader({
     required this.greeting,
@@ -300,13 +365,19 @@ class _HomeGreetingHeader extends StatelessWidget {
     required this.onSources,
     required this.onSettings,
     required this.isDarkMode,
+    required this.searchOpen,
+    required this.onSearchChanged,
+    required this.onCloseSearch,
+    required this.searchController,
   });
 
   @override
   Widget build(BuildContext context) {
     final glowColor = isDarkMode ? Colors.white : _neonMagenta;
 
-    return Row(
+    // The greeting always stays put. Search only adds a field under it, so
+    // nothing on the page jumps or disappears when the icon is tapped.
+    final headerRow = Row(
       children: [
         Expanded(
           child: Text(
@@ -318,22 +389,73 @@ class _HomeGreetingHeader extends StatelessWidget {
             ),
           ),
         ),
-        IconButton(
-          onPressed: onSearch,
-          icon: Icon(Icons.search_rounded,
-              color: glowColor.withOpacity(0.88), size: 26),
-        ),
-        const SizedBox(width: 8),
-        IconButton(
-          onPressed: onSources,
-          icon: Icon(Icons.storage_rounded,
-              color: glowColor.withOpacity(0.88), size: 26),
-        ),
-        const SizedBox(width: 2),
-        IconButton(
-          onPressed: onSettings,
-          icon: Icon(Icons.tune_rounded,
-              color: glowColor.withOpacity(0.88), size: 24),
+        if (searchOpen)
+          IconButton(
+            onPressed: onCloseSearch,
+            icon: Icon(Icons.close_rounded,
+                color: glowColor.withOpacity(0.88), size: 24),
+          )
+        else ...[
+          IconButton(
+            onPressed: onSearch,
+            icon: Icon(Icons.search_rounded,
+                color: glowColor.withOpacity(0.88), size: 26),
+          ),
+          const SizedBox(width: 8),
+          IconButton(
+            onPressed: onSources,
+            icon: Icon(Icons.storage_rounded,
+                color: glowColor.withOpacity(0.88), size: 26),
+          ),
+          const SizedBox(width: 2),
+          IconButton(
+            onPressed: onSettings,
+            icon: Icon(Icons.tune_rounded,
+                color: glowColor.withOpacity(0.88), size: 24),
+          ),
+        ],
+      ],
+    );
+
+    if (!searchOpen) return headerRow;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        headerRow,
+        const SizedBox(height: 10),
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 14),
+          decoration: BoxDecoration(
+            color: isDarkMode
+                ? Colors.white.withOpacity(0.07)
+                : Colors.black.withOpacity(0.03),
+            borderRadius: BorderRadius.circular(22),
+            border: Border.all(
+              color: isDarkMode
+                  ? Colors.white.withOpacity(0.14)
+                  : Colors.black.withOpacity(0.10),
+            ),
+          ),
+          child: TextField(
+            controller: searchController,
+            autofocus: true,
+            onChanged: onSearchChanged,
+            textInputAction: TextInputAction.search,
+            style: _interStyle(
+              color: isDarkMode ? _textPri : const Color(0xFF151119),
+              fontWeight: FontWeight.w700,
+            ),
+            decoration: InputDecoration(
+              border: InputBorder.none,
+              icon: Icon(Icons.search_rounded, color: colors[1], size: 22),
+              hintText: 'Search albums and artists',
+              hintStyle: _interStyle(
+                color: isDarkMode ? _textSub : const Color(0xFF5F5A68),
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
         ),
       ],
     );

@@ -35,19 +35,28 @@ class _VinylDisc extends StatelessWidget {
                 center: Alignment(-0.3, -0.3),
                 radius: 1.2,
                 colors: [
-                  const Color(0xFF1a1a1a),
-                  const Color(0xFF0d0d0d),
-                  const Color(0xFF050505),
-                  Colors.black,
+                  const Color(0xFF232323),
+                  const Color(0xFF111111),
+                  const Color(0xFF080808),
+                  const Color(0xFF040404),
                 ],
                 stops: const [0.0, 0.3, 0.7, 1.0],
               ),
+              // A hairline rim keeps the disc's silhouette readable against a
+              // dark backdrop; without it only the grooves showed and the
+              // record read as a faint ring.
+              border: Border.all(
+                color: Colors.white.withOpacity(0.16),
+                width: 0.8,
+              ),
               boxShadow: [
+                // Kept tight. A wide, bright accent glow read as a second pale
+                // disc sitting behind the record instead of a shadow.
                 BoxShadow(
-                  color: safe[0].withOpacity(0.38),
-                  blurRadius: size * 0.16,
-                  spreadRadius: size * 0.018,
-                  offset: Offset(0, size * 0.055),
+                  color: safe[0].withOpacity(0.24),
+                  blurRadius: size * 0.12,
+                  spreadRadius: size * 0.006,
+                  offset: Offset(0, size * 0.04),
                 ),
               ],
             ),
@@ -63,8 +72,8 @@ class _VinylDisc extends StatelessWidget {
                     colors: [
                       Colors.white.withOpacity(0.0),
                       Colors.white.withOpacity(0.0),
-                      Colors.white.withOpacity(0.0),
-                      Colors.white.withOpacity(0.08),
+                      Colors.white.withOpacity(0.02),
+                      Colors.white.withOpacity(0.16),
                       Colors.white.withOpacity(0.0),
                     ],
                     stops: const [0.0, 0.3, 0.5, 0.7, 1.0],
@@ -75,12 +84,17 @@ class _VinylDisc extends StatelessWidget {
             ),
           ),
           if (showGrooves) ...[
-            _VinylRing(size: size * 0.92, opacity: 0.03),
-            _VinylRing(size: size * 0.82, opacity: 0.04),
-            _VinylRing(size: size * 0.72, opacity: 0.035),
-            _VinylRing(size: size * 0.62, opacity: 0.04),
-            _VinylRing(size: size * 0.52, opacity: 0.035),
-            _VinylRing(size: size * 0.42, opacity: 0.04),
+            // Grooves were at 0.03–0.04 and vanished on the near-black disc,
+            // leaving the exposed crescent looking like a hollow ring.
+            _VinylRing(size: size * 0.92, opacity: 0.10),
+            _VinylRing(size: size * 0.84, opacity: 0.13),
+            _VinylRing(size: size * 0.78, opacity: 0.09),
+            _VinylRing(size: size * 0.72, opacity: 0.13),
+            _VinylRing(size: size * 0.66, opacity: 0.09),
+            _VinylRing(size: size * 0.60, opacity: 0.13),
+            _VinylRing(size: size * 0.54, opacity: 0.09),
+            _VinylRing(size: size * 0.48, opacity: 0.13),
+            _VinylRing(size: size * 0.42, opacity: 0.10),
           ],
           // Center label with album artwork
           Container(
@@ -471,7 +485,6 @@ class _InteractiveCoverArtState extends State<_InteractiveCoverArt>
   late AnimationController _slideController;
   late AnimationController _spinController;
   late Animation<double> _vinylSlideAnimation;
-  late Animation<double> _coverSlideAnimation;
   late Animation<double> _spinSpeedAnimation;
   bool _vinylVisible = false;
 
@@ -479,7 +492,10 @@ class _InteractiveCoverArtState extends State<_InteractiveCoverArt>
   void initState() {
     super.initState();
     _slideController = AnimationController(
-      duration: const Duration(milliseconds: 600),
+      duration: const Duration(milliseconds: 380),
+      // Closing is a dismissal, not a reveal: it should feel like the sleeve
+      // snapping shut, so it runs about half as long as the opening.
+      reverseDuration: const Duration(milliseconds: 260),
       vsync: this,
     );
 
@@ -494,6 +510,9 @@ class _InteractiveCoverArtState extends State<_InteractiveCoverArt>
     ).animate(CurvedAnimation(
       parent: _slideController,
       curve: Curves.easeOutCubic,
+      // easeOutCubic is flat at its end, so reversing through it crawled for
+      // the first half and then jumped. Ease in on the way back instead.
+      reverseCurve: Curves.easeInCubic,
     ));
 
     _vinylSlideAnimation = Tween<double>(
@@ -502,14 +521,9 @@ class _InteractiveCoverArtState extends State<_InteractiveCoverArt>
     ).animate(CurvedAnimation(
       parent: _slideController,
       curve: Curves.easeOutCubic,
-    ));
-
-    _coverSlideAnimation = Tween<double>(
-      begin: 0.0,
-      end: 1.0,
-    ).animate(CurvedAnimation(
-      parent: _slideController,
-      curve: Curves.easeOutCubic,
+      // easeOutCubic is flat at its end, so reversing through it crawled for
+      // the first half and then jumped. Ease in on the way back instead.
+      reverseCurve: Curves.easeInCubic,
     ));
   }
 
@@ -645,42 +659,59 @@ class _InteractiveCoverArtState extends State<_InteractiveCoverArt>
             AnimatedBuilder(
               animation: _slideController,
               builder: (context, child) {
+                // Only 8% of the width: at 27% the disc ran off the right
+                // edge of the screen instead of peeking out of the sleeve.
                 final vinylSlideOffset =
-                    _vinylSlideAnimation.value * (widget.size * 0.27);
+                    _vinylSlideAnimation.value * (widget.size * 0.08);
                 return Transform.translate(
                   offset: Offset(vinylSlideOffset, 0),
                   child: Opacity(
                     opacity: _vinylSlideAnimation.value,
-                    child: AnimatedBuilder(
-                      animation: _spinController,
-                      builder: (context, child) {
-                        return Transform.rotate(
-                          angle: _spinController.value *
-                              6.283 *
-                              _spinSpeedAnimation.value,
-                          child: child,
-                        );
-                      },
-                      child: child,
-                    ),
+                    child: child,
                   ),
                 );
               },
-              child: _VinylDisc(
-                size: widget.size * 0.95,
-                coverUrl: widget.coverUrl,
-                colors: widget.colors,
-                showGrooves: true,
+              // Centred. The disc is 85% of the box, so without this it sat up
+              // and to the left of the cover, and the slide read as the disc
+              // floating above the sleeve rather than emerging from its edge.
+              // The spin is a transform on its own layer, so it is free.
+              child: Center(
+                child: RepaintBoundary(
+                  child: AnimatedBuilder(
+                    animation: _spinController,
+                    builder: (context, child) {
+                      return Transform.rotate(
+                        angle: _spinController.value *
+                            6.283 *
+                            _spinSpeedAnimation.value,
+                        child: child,
+                      );
+                    },
+                    child: _VinylDisc(
+                      size: widget.size * 0.85,
+                      coverUrl: widget.coverUrl,
+                      colors: widget.colors,
+                      showGrooves: true,
+                    ),
+                  ),
+                ),
               ),
             ),
             AnimatedBuilder(
               animation: _slideController,
               builder: (context, child) {
-                final coverSlideOffset =
-                    _coverSlideAnimation.value * (widget.size * -0.09);
+                // Same animation as the disc, so the sleeve shuts as quickly as
+                // the record slides back in.
+                final t = _vinylSlideAnimation.value;
+                // Barely shrink (to 85%) and step left just enough to open a
+                // gap on the right; the disc is drawn at the same 85% so the
+                // two read as one object, not a sleeve next to a bigger disc.
                 return Transform.translate(
-                  offset: Offset(coverSlideOffset, 0),
-                  child: child,
+                  offset: Offset(-t * widget.size * 0.08, 0),
+                  child: Transform.scale(
+                    scale: 1 - 0.15 * t,
+                    child: child,
+                  ),
                 );
               },
               child: ClipRRect(
@@ -1156,94 +1187,106 @@ class _QueueSheet extends StatelessWidget {
                         );
                         final upcomingTracks = queue.sublist(activeIndex + 1);
 
-                        return ListView.builder(
-                          padding: const EdgeInsets.only(bottom: 24),
-                          physics: const BouncingScrollPhysics(),
-                          // Lazily built: opening the queue used to build every
-                          // row (and every artwork) up front.
-                          itemCount: upcomingTracks.isEmpty
-                              ? 4
-                              : 3 + upcomingTracks.length,
-                          itemBuilder: (context, i) {
-                            if (i == 0) {
-                              return Text(
-                                'Now Playing',
-                                style: _interStyle(
-                                  color: _textSub,
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w800,
-                                  letterSpacing: 0.4,
-                                ),
-                              );
-                            }
-                            if (i == 1) {
-                              return Padding(
-                                padding: const EdgeInsets.only(top: 8),
-                                child: _buildQueueRow(
-                                  context,
-                                  track: queue[activeIndex],
-                                  index: activeIndex,
-                                  isActive: true,
-                                  showDivider: upcomingTracks.isNotEmpty,
-                                ),
-                              );
-                            }
-                            if (i == 2) {
-                              return Padding(
-                                padding: const EdgeInsets.only(top: 14),
-                                child: Row(
-                                  children: [
-                                    Text(
-                                      'Up Next',
-                                      style: _interStyle(
-                                        color: _textSub,
-                                        fontSize: 12,
-                                        fontWeight: FontWeight.w800,
-                                        letterSpacing: 0.4,
-                                      ),
+                        return Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Now Playing',
+                              style: _interStyle(
+                                color: _textSub,
+                                fontSize: 12,
+                                fontWeight: FontWeight.w800,
+                                letterSpacing: 0.4,
+                              ),
+                            ),
+                            Padding(
+                              padding: const EdgeInsets.only(top: 8),
+                              child: _buildQueueRow(
+                                context,
+                                track: queue[activeIndex],
+                                index: activeIndex,
+                                isActive: true,
+                              ),
+                            ),
+                            Padding(
+                              padding: const EdgeInsets.only(top: 14),
+                              child: Row(
+                                children: [
+                                  Text(
+                                    'Up Next',
+                                    style: _interStyle(
+                                      color: _textSub,
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w800,
+                                      letterSpacing: 0.4,
                                     ),
-                                    const Spacer(),
-                                    if (upcomingTracks.isNotEmpty &&
-                                        onClearUpcomingQueue != null)
-                                      TextButton(
-                                        onPressed: onClearUpcomingQueue,
-                                        child: Text(
-                                          'Clear Queue',
-                                          style: _interStyle(
-                                            color: safe[1],
-                                            fontSize: 12,
-                                            fontWeight: FontWeight.w800,
-                                          ),
+                                  ),
+                                  const Spacer(),
+                                  if (upcomingTracks.isNotEmpty &&
+                                      onClearUpcomingQueue != null)
+                                    TextButton(
+                                      onPressed: onClearUpcomingQueue,
+                                      child: Text(
+                                        'Clear Queue',
+                                        style: _interStyle(
+                                          color: safe[1],
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.w800,
                                         ),
                                       ),
-                                  ],
-                                ),
-                              );
-                            }
-                            if (upcomingTracks.isEmpty) {
-                              return Padding(
-                                padding:
-                                    const EdgeInsets.symmetric(vertical: 12),
-                                child: Text(
-                                  'No upcoming songs.',
-                                  style: _interStyle(
-                                    color: _textSub,
-                                    fontSize: 13,
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                                ),
-                              );
-                            }
-                            final trackIndex = activeIndex + 1 + (i - 3);
-                            return _buildQueueRow(
-                              context,
-                              track: queue[trackIndex],
-                              index: trackIndex,
-                              isActive: false,
-                              allowRemove: onRemoveQueueItemAt != null,
-                              showDivider: trackIndex != queue.length - 1,
-                            );
-                          },
+                                    ),
+                                ],
+                              ),
+                            ),
+                            Expanded(
+                              child: upcomingTracks.isEmpty
+                                  ? Padding(
+                                      padding: const EdgeInsets.symmetric(
+                                          vertical: 12),
+                                      child: Text(
+                                        'No upcoming songs.',
+                                        style: _interStyle(
+                                          color: _textSub,
+                                          fontSize: 13,
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                    )
+                                  // Hold a song and drag it: the order is the
+                                  // whole point of looking at the queue.
+                                  : ReorderableListView.builder(
+                                      padding: const EdgeInsets.only(bottom: 24),
+                                      physics:
+                                          const BouncingScrollPhysics(),
+                                      buildDefaultDragHandles: false,
+                                      itemCount: upcomingTracks.length,
+                                      onReorder: (oldIndex, newIndex) {
+                                        if (newIndex > oldIndex) newIndex -= 1;
+                                        _appState?._reorderUpcomingQueue(
+                                            oldIndex, newIndex);
+                                      },
+                                      itemBuilder: (context, i) {
+                                        final trackIndex = activeIndex + 1 + i;
+                                        final track = queue[trackIndex];
+                                        return ReorderableDelayedDragStartListener(
+                                          key: ValueKey(
+                                              'queue-item-${track.id}-$i'),
+                                          index: i,
+                                          child: _buildQueueRow(
+                                            context,
+                                            track: track,
+                                            index: trackIndex,
+                                            isActive: false,
+                                            allowRemove:
+                                                onRemoveQueueItemAt != null,
+                                            showDivider:
+                                                trackIndex != queue.length - 1,
+                                          ),
+                                        );
+                                      },
+                                    ),
+                            ),
+                          ],
                         );
                       },
                     ),

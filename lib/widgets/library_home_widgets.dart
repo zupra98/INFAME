@@ -344,6 +344,25 @@ extension _LibraryHomeWidgetsExtension on _MainScreenState {
       ));
     }
 
+    slivers.add(SliverToBoxAdapter(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(20, 10, 20, 0),
+        child: _LibraryShortcutCard(
+          icon: Icons.playlist_play_rounded,
+          title: 'Playlists',
+          subtitle: _playlists.isEmpty
+              ? 'Make your first one'
+              : '${_playlists.length} ${_playlists.length == 1 ? 'playlist' : 'playlists'}',
+          gradient: _isDarkMode
+              ? const [Color(0xFF2A1A3F), Color(0xFF140B1F)]
+              : const [Color(0xFFEDE0FF), Color(0xFFF9F4FF)],
+          iconGradient: const [_neonPurple, _pink],
+          isDarkMode: _isDarkMode,
+          onTap: () => unawaited(_openPlaylistsPage()),
+        ),
+      ),
+    ));
+
     if (artistNames.isNotEmpty) {
       final railNames = artistNames.take(14).toList();
       slivers.add(SliverToBoxAdapter(
@@ -471,8 +490,13 @@ extension _LibraryHomeWidgetsExtension on _MainScreenState {
         : _libraryAlbumArtist(album);
     merged['displayName'] =
         (meta?.title ?? '').isNotEmpty ? meta!.title : _libraryAlbumTitle(album);
+    // Artwork picked from a source always wins over tag art, and it is looked
+    // up separately because a scan can rewrite the album's own cover field.
+    final chosenCover = _chosenCoverFor(album);
     final overrideCover = (_overrideForAlbum(album)['cover'] ?? '').trim();
-    if (overrideCover.isNotEmpty) {
+    if (chosenCover.isNotEmpty) {
+      merged['cover'] = chosenCover;
+    } else if (overrideCover.isNotEmpty) {
       merged['cover'] = overrideCover;
     } else if ((merged['cover'] ?? '').isEmpty) {
       merged['cover'] = brain?['cover'] ?? '';

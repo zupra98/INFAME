@@ -357,6 +357,10 @@ String _resolvedAlbumCoverBackground(
   Map<String, String> album,
   List<drive.File> tracks,
 ) {
+  // Artwork the user picked from a source must never be replaced by tag art.
+  final chosen = _sanitizeCoverSource(album['customCoverUrl']);
+  if (chosen.isNotEmpty) return chosen;
+
   final direct = _sanitizeCoverSource(
     album['cover'] ?? album['coverUrl'] ?? album['artwork'] ?? '',
   );
@@ -2666,5 +2670,38 @@ Future<String?> _saveEmbeddedCoverBackground(
 
 Future<void> _persistAlbumsBackground(List<Map<String, String>> albums) async {
   final prefs = await SharedPreferences.getInstance();
+  // The scan works from a snapshot taken when it started. If artwork was
+  // picked while it ran, writing the snapshot back would drop that choice and
+  // the album would fall back to its embedded cover.
+  final stored = <String, Map<String, String>>{};
+  try {
+    final raw = prefs.getString(_albumsPrefsKey);
+    if (raw != null && raw.isNotEmpty) {
+      final decoded = json.decode(raw);
+      if (decoded is List) {
+        for (final item in decoded) {
+          if (item is! Map) continue;
+          final map = Map<String, String>.from(
+            item.map((key, value) => MapEntry('$key', '${value ?? ''}')),
+          );
+          final key = _albumCacheKey(map, source: 'album_persist_merge');
+          if (key.isNotEmpty) stored[key] = map;
+        }
+      }
+    }
+  } catch (_) {}
+
+  for (final album in albums) {
+    final key = _albumCacheKey(album, source: 'album_persist_merge_out');
+    final savedCover = _sanitizeCoverSource(stored[key]?['customCoverUrl']);
+    if (savedCover.isEmpty) continue;
+    album['customCoverUrl'] = savedCover;
+    album['cover'] = savedCover;
+    album['driveCover'] = stored[key]?['driveCover'] ?? album['driveCover'] ?? '';
+    album['artworkSource'] = stored[key]?['artworkSource'] ?? '';
+    album['artworkRemoteUrl'] =
+        stored[key]?['artworkRemoteUrl'] ?? album['artworkRemoteUrl'] ?? '';
+  }
+
   await prefs.setString(_albumsPrefsKey, json.encode(albums));
 }

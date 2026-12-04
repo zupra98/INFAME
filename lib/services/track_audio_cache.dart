@@ -77,6 +77,34 @@ class TrackAudioCache {
     }
   }
 
+  /// Downloads a track and keeps it on disk until the user removes it.
+  /// Files pinned here are skipped by the cache pruner.
+  static final Set<String> pinnedNames = <String>{};
+
+  Future<File?> downloadForOffline(drive.File file, String token) async {
+    if (token.isEmpty) return null;
+    if (DriveUtils.isLocalFile(file)) return null;
+    final hit = await cachedFile(file);
+    if (hit != null) {
+      pinnedNames.add(hit.uri.pathSegments.last);
+      return hit;
+    }
+    final result = await _download(file, token);
+    if (result != null) pinnedNames.add(result.uri.pathSegments.last);
+    return result;
+  }
+
+  Future<bool> removeCached(drive.File file) async {
+    try {
+      final target = await _fileFor(file);
+      pinnedNames.remove(target.uri.pathSegments.last);
+      if (await target.exists()) await target.delete();
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   Future<void> prefetchNext(List<drive.File> queue, int index, String token) async {
     if (token.isEmpty) return;
     final nextIndex = index + 1;
@@ -175,6 +203,8 @@ class TrackAudioCache {
       entries.sort((a, b) => a.statSync().modified.compareTo(b.statSync().modified));
       for (final file in entries) {
         if (total <= maxCacheTotalBytes) break;
+        // Never evict a track the user downloaded for offline listening.
+        if (pinnedNames.contains(file.uri.pathSegments.last)) continue;
         try {
           final s = await file.length();
           await file.delete();

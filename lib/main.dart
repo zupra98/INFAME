@@ -48,6 +48,7 @@ part 'services/artist_override_store.dart';
 part 'services/metadata_service.dart';
 part 'services/local_file_source.dart';
 part 'screens/home_tab.dart';
+part 'screens/playlists.dart';
 part 'screens/library_tab.dart';
 part 'screens/drive_tab.dart';
 part 'widgets/library_widgets.dart';
@@ -569,6 +570,16 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
   List<String> _cachedVisibleLibraryArtists = [];
   Set<String> _likedTrackKeys = {};
   int _likedTracksVersion = 0;
+  // Inline Home search: the header grows a field in place, no sheet.
+  bool _homeSearchOpen = false;
+  String _homeSearchQuery = '';
+  // One controller: the header field is rebuilt when the results list takes
+  // over the page, and without this the text (and the caret) would reset mid
+  // word while you type.
+  final TextEditingController _homeSearchController = TextEditingController();
+  // Local playlists and tracks downloaded for offline listening.
+  List<Playlist> _playlists = <Playlist>[];
+  Set<String> _offlineTrackKeys = <String>{};
 
   List<Map<String, String>> _albums = [];
   bool _loadingSaved = true;
@@ -806,6 +817,8 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
       await _loadUiPreferences();
       await Future<void>.delayed(Duration.zero);
       await _loadLikedTracks();
+      await _loadPlaylists();
+      await _loadOfflineTracks();
       await Future<void>.delayed(Duration.zero);
       await _loadArtistImageCache();
       await Future<void>.delayed(Duration.zero);
@@ -943,6 +956,10 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
   @override
   void initState() {
     super.initState();
+    // Track rows are plain widgets, so they reach playlist/offline actions
+    // through this handle instead of threading two callbacks through every
+    // call site.
+    _appState = this;
     WidgetsBinding.instance.addObserver(this);
     _pageController = PageController(initialPage: _navIndex);
     _scheduleDeferredStartupLoad();
@@ -1003,6 +1020,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     _pageController.dispose();
     _librarySearchController.dispose();
     _searchSearchController.dispose();
+    _homeSearchController.dispose();
     super.dispose();
   }
 
@@ -2309,6 +2327,10 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     final brain = _brainForAlbum(album);
     final records = _trackRecordsForAlbumKey(key);
 
+    // Artwork the user chose outranks whatever the tags or a scan put here.
+    final chosen = _chosenCoverFor(album);
+    if (chosen.isNotEmpty) return chosen;
+
     final direct = _sanitizeCoverSource(
       album['cover'] ??
           album['coverUrl'] ??
@@ -2437,8 +2459,37 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     }
   }
 
+  /// Album key → the cover the user picked from an artwork source. The
+  /// embedded-cover scan, the folder scan and the album merge all write
+  /// `cover` on their own, so a pick is remembered separately: without this
+  /// the album reverted to its tag art as soon as anything rescanned it.
+  final Map<String, String> _chosenCoverByKey = <String, String>{};
+
+  void _rememberChosenCovers() {
+    _chosenCoverByKey.clear();
+    for (final album in _albums) {
+      final cover = _sanitizeCoverSource(album['customCoverUrl']);
+      if (cover.isEmpty) continue;
+      _chosenCoverByKey[_albumCacheKey(album, source: 'chosen_cover_index')] =
+          cover;
+    }
+    _libraryBrain.forEach((key, values) {
+      final cover = _sanitizeCoverSource(values['customCoverUrl']);
+      if (cover.isNotEmpty) _chosenCoverByKey[key] = cover;
+    });
+  }
+
+  String _chosenCoverFor(Map<String, String> album) {
+    final direct = _sanitizeCoverSource(album['customCoverUrl']);
+    if (direct.isNotEmpty) return direct;
+    return _sanitizeCoverSource(
+        _chosenCoverByKey[_albumCacheKey(album, source: 'chosen_cover')]);
+  }
+
   String _albumCoverForIndex(Map<String, String> album) {
     final key = _albumCacheKey(album, source: 'album_cover_index');
+    final chosen = _chosenCoverFor(album);
+    if (chosen.isNotEmpty) return chosen;
     final direct = _sanitizeCoverSource(
       album['cover'] ??
           album['customCoverUrl'] ??
@@ -2528,6 +2579,18 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     bool refreshUi = true,
   }) {
     if (albumId.trim().isEmpty || coverPath.trim().isEmpty) return false;
+
+    // A cover picked from a source is not a gap for the scanner to fill.
+    // Letting this through is what replaced a chosen cover with tag art a few
+    // seconds after it was applied.
+    final scanKey = _albumCacheKey(albumId, source: 'scan_cover_guard');
+    for (final album in _albums) {
+      if (_albumCacheKey(album, source: 'scan_cover_guard_album') == scanKey &&
+          _chosenCoverFor(album).isNotEmpty) {
+        return false;
+      }
+    }
+    if (_chosenCoverByKey[scanKey]?.isNotEmpty ?? false) return false;
 
     var changed = false;
     for (final album in _albums) {
@@ -3284,7 +3347,16 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
       final existing = _libraryBrain[id] ?? <String, String>{};
       final name = album['name'] ?? existing['name'] ?? 'Album';
       final folderGuess = _artistAlbumFromFolder(name);
-      final cover = album['cover'] ?? existing['cover'] ?? '';
+      // Rebuilding the entry used to drop customCoverUrl and take the album's
+      // current cover field, which a scan had already reset to tag art. Carry
+      // the user's pick across instead.
+      var chosenCover = _chosenCoverFor(album);
+      if (chosenCover.isEmpty) {
+        chosenCover = _sanitizeCoverSource(existing['customCoverUrl']);
+      }
+      final cover = chosenCover.isNotEmpty
+          ? chosenCover
+          : (album['cover'] ?? existing['cover'] ?? '');
       final dateAdded = album['dateAdded'] ?? existing['dateAdded'] ?? now;
       final savedArtist = _canonicalArtistName(
         albumArtist: album['artist'],
@@ -3324,6 +3396,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
         'decade': _decadeFromYear(year),
         'genre': genre,
         'cover': cover,
+        if (chosenCover.isNotEmpty) 'customCoverUrl': chosenCover,
         'trackCount': album['trackCount'] ?? existing['trackCount'] ?? '',
         'playCount': existing['playCount'] ?? '0',
         'lastPlayed': existing['lastPlayed'] ?? '',
@@ -3389,6 +3462,11 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
         : _yearFromText('$displayName $folderName');
     final rawGenre = _normalizeGenre(_mostCommon(genres));
 
+    var chosenCover = _chosenCoverFor(album);
+    if (chosenCover.isEmpty) {
+      chosenCover = _sanitizeCoverSource(existing['customCoverUrl']);
+    }
+
     final next = <String, String>{
       'albumId': id,
       'name': folderName,
@@ -3397,7 +3475,10 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
       'year': rawYear,
       'decade': _decadeFromYear(rawYear),
       'genre': rawGenre,
-      'cover': album['cover'] ?? existing['cover'] ?? '',
+      'cover': chosenCover.isNotEmpty
+          ? chosenCover
+          : (album['cover'] ?? existing['cover'] ?? ''),
+      if (chosenCover.isNotEmpty) 'customCoverUrl': chosenCover,
       'trackCount': tracks.length.toString(),
       'playCount': existing['playCount'] ?? '0',
       'lastPlayed': existing['lastPlayed'] ?? '',
@@ -3413,6 +3494,10 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     album['trackCount'] = tracks.length.toString();
     album['id'] = id;
     album['albumKey'] = id;
+    if (chosenCover.isNotEmpty) {
+      album['cover'] = chosenCover;
+      album['customCoverUrl'] = chosenCover;
+    }
 
     _libraryBrain[id] = next;
     if (save) {
@@ -3920,6 +4005,9 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     _saveUiPreferences();
   }
 
+  /// setState from an extension cannot reach the protected member directly.
+  void _appSetState(VoidCallback fn) => setState(fn);
+
   void _selectRootTab(int index, {bool animate = true}) {
     if (index < 0 || index > 1) return;
 
@@ -4263,6 +4351,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     _invalidateHomeBrowseCache();
     _invalidateLibraryBrowseCache();
     _buildBasicLibraryBrain(save: true);
+    _rememberChosenCovers();
     final repairedIndex = _repairLibraryTrackIndexFromAlbums();
     if (repairedIndex) await _saveLibraryTrackIndex();
     if (_albums.any(_isLocalAlbumRecord)) {
@@ -4278,7 +4367,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
 
   void _precacheAlbumCovers({int limit = 36}) {
     final candidates = _albums
-        .map((album) => album['cover'] ?? '')
+        .map(_albumCoverForIndex)
         .where((cover) => cover.isNotEmpty)
         .where((cover) => _isLocalCover(cover))
         .take(limit);
@@ -4292,6 +4381,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _persistAlbums() async {
+    _rememberChosenCovers();
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_albumsKey, json.encode(_albums));
   }
@@ -5874,27 +5964,36 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     }
 
     apply(album);
+    // Every record that can represent this album gets the choice: duplicates
+    // and stale copies would otherwise keep serving their old cover.
     for (final savedAlbum in _albums) {
-      if ((savedAlbum['id'] ?? '') == albumId) {
+      if (_albumCacheKey(savedAlbum, source: 'artwork_saved') == albumId ||
+          (savedAlbum['id'] ?? '') == albumId) {
         apply(savedAlbum);
-        break;
       }
     }
-    if (_viewingAlbum != null && (_viewingAlbum!['id'] ?? '') == albumId) {
+    if (_viewingAlbum != null &&
+        (_albumCacheKey(_viewingAlbum!, source: 'artwork_viewing') == albumId ||
+            (_viewingAlbum!['id'] ?? '') == albumId)) {
       apply(_viewingAlbum!);
     }
 
-    final brain = _libraryBrain[albumId];
+    final brain = _brainForAlbum(album) ?? _libraryBrain[albumId];
     if (brain != null) {
       brain['cover'] = coverPath;
+      brain['customCoverUrl'] = coverPath;
       await _saveLibraryBrain();
     }
 
     for (final record in _libraryTrackIndex.values) {
-      if ((record['albumId'] ?? '') == albumId) {
+      final recordAlbum =
+          _albumCacheKey(record['albumId'] ?? '', source: 'artwork_record');
+      if ((record['albumId'] ?? '') == albumId || recordAlbum == albumId) {
         record['albumCover'] = coverPath;
       }
     }
+
+    _rememberChosenCovers();
 
     if (albumId.isNotEmpty && _currentPlayingAlbumId() == albumId) {
       _nowPlaying.currentCoverUrl = coverPath;
@@ -5945,8 +6044,10 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     final brain = _libraryBrain[albumId];
     if (brain != null) {
       brain['cover'] = fallback;
+      brain.remove('customCoverUrl');
       await _saveLibraryBrain();
     }
+    _rememberChosenCovers();
     for (final record in _libraryTrackIndex.values) {
       if ((record['albumId'] ?? '') == albumId) {
         record['albumCover'] = fallback;
@@ -7868,6 +7969,12 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
 
   void _applyFirstCachedEmbeddedCover(
       Map<String, String> album, List<drive.File> tracks) {
+    // A cover the user chose from a source wins over embedded art. This used
+    // to run on every album open and stamp the cached embedded cover back over
+    // it, which is why a picked artwork showed everywhere until you tapped
+    // into the album and it reverted.
+    if (_chosenCoverFor(album).isNotEmpty) return;
+
     String? cachedEmbeddedCover;
     for (final track in tracks) {
       final cached = _metaStore.peek(track);
@@ -8580,11 +8687,8 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     }
   }
 
-  String _trackKey(drive.File file) {
-    final id = DriveUtils.effectiveId(file);
-    if (id != null && id.trim().isNotEmpty) return id.trim();
-    return (file.name ?? '').trim().toLowerCase();
-  }
+  // One definition (trackKeyOf), so widgets can identify a track too.
+  String _trackKey(drive.File file) => trackKeyOf(file);
 
   String _currentPlayingAlbumId() {
     final current = _nowPlaying.currentTrack ?? _nowPlaying.track;
@@ -9265,6 +9369,30 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
       ),
       colors: _nowPlaying.dynamicColors,
     );
+  }
+
+  /// Reorders the upcoming part of the queue by drag, keeping the playing
+  /// track where it is.
+  void _reorderUpcomingQueue(int oldIndex, int newIndex) {
+    final current = _nowPlaying.track;
+    if (current == null) return;
+    final currentKey = _trackKey(current);
+    final queue = _cleanPlaybackQueue(_nowPlaying.queue, current);
+    final activeIndex = queue.indexWhere((track) => _trackKey(track) == currentKey);
+    if (activeIndex < 0) return;
+    final upcoming = queue.sublist(activeIndex + 1);
+    if (oldIndex < 0 || oldIndex >= upcoming.length) return;
+    final target = newIndex.clamp(0, upcoming.length - 1);
+    final item = upcoming.removeAt(oldIndex);
+    upcoming.insert(target, item);
+    final rebuilt = <drive.File>[
+      ...queue.sublist(0, activeIndex + 1),
+      ...upcoming,
+    ];
+    _nowPlaying.queue = rebuilt;
+    _nowPlaying.queueIndex = activeIndex;
+    _nowPlaying.refresh();
+    if (mounted) setState(() {});
   }
 
   void _removeQueueItemAt(int index) {

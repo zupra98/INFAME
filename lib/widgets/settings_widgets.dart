@@ -125,7 +125,6 @@ extension _SettingsWidgetsExtension on _MainScreenState {
                               accent: accent,
                               isDarkMode: _isDarkMode,
                               subtitle: driveAccountLabel,
-                              initiallyOpen: true,
                               children: [
                                 _SettingsInfoCard(
                                   icon: Icons.cloud_rounded,
@@ -168,7 +167,6 @@ extension _SettingsWidgetsExtension on _MainScreenState {
                               accent: accent,
                               isDarkMode: _isDarkMode,
                               subtitle: _metadataStatusLabel(),
-                              initiallyOpen: true,
                               children: [
                                 Padding(
                                   padding: const EdgeInsets.fromLTRB(2, 2, 2, 4),

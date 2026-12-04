@@ -1376,6 +1376,20 @@ class _TrackGlassTileState extends State<_TrackGlassTile>
                             fontWeight: FontWeight.w900,
                           ),
                         ),
+                      ValueListenableBuilder<Set<String>>(
+                        valueListenable: OfflineDownloads.instance.keys,
+                        builder: (_, offlineKeys, __) {
+                          if (!offlineKeys
+                              .contains(trackKeyOf(widget.track))) {
+                            return const SizedBox.shrink();
+                          }
+                          return const Padding(
+                            padding: EdgeInsets.only(right: 4),
+                            child: Icon(Icons.offline_pin_rounded,
+                                size: 15, color: _pink),
+                          );
+                        },
+                      ),
                       if ((widget.onPlayNext != null) ||
                           (widget.onAddToQueue != null))
                         PopupMenuButton<int>(
@@ -1392,6 +1406,15 @@ class _TrackGlassTileState extends State<_TrackGlassTile>
                               widget.onPlayNext?.call();
                             } else if (value == 2) {
                               widget.onAddToQueue?.call();
+                            } else if (value == 3) {
+                              _appState
+                                  ?._showAddToPlaylistSheet([widget.track]);
+                            } else if (value == 4) {
+                              final state = _appState;
+                              if (state != null) {
+                                unawaited(
+                                    state._toggleOfflineDownload(widget.track));
+                              }
                             }
                           },
                           itemBuilder: (context) => [
@@ -1425,6 +1448,45 @@ class _TrackGlassTileState extends State<_TrackGlassTile>
                                   ],
                                 ),
                               ),
+                            PopupMenuItem<int>(
+                              value: 3,
+                              child: Row(
+                                children: [
+                                  const Icon(Icons.playlist_add_rounded,
+                                      size: 18, color: _textPri),
+                                  const SizedBox(width: 10),
+                                  Text('Add to playlist',
+                                      style: _interStyle(
+                                          color: _textPri,
+                                          fontWeight: FontWeight.w700)),
+                                ],
+                              ),
+                            ),
+                            PopupMenuItem<int>(
+                              value: 4,
+                              child: Row(
+                                children: [
+                                  Icon(
+                                      OfflineDownloads.instance.keys.value
+                                              .contains(
+                                                  trackKeyOf(widget.track))
+                                          ? Icons.offline_pin_rounded
+                                          : Icons.download_rounded,
+                                      size: 18,
+                                      color: _textPri),
+                                  const SizedBox(width: 10),
+                                  Text(
+                                      OfflineDownloads.instance.keys.value
+                                              .contains(
+                                                  trackKeyOf(widget.track))
+                                          ? 'Remove download'
+                                          : 'Download for offline',
+                                      style: _interStyle(
+                                          color: _textPri,
+                                          fontWeight: FontWeight.w700)),
+                                ],
+                              ),
+                            ),
                           ],
                         ),
                     ],
