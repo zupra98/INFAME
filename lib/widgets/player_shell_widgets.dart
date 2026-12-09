@@ -122,9 +122,13 @@ extension _PlayerShellWidgetsExtension on _MainScreenState {
                                           height: MediaQuery.of(context)
                                               .size
                                               .height,
+                                          // The page paints its own album, so
+                                          // a page that is not the playing one
+                                          // still looks like itself.
                                           child: _NeonBlobBackground(
                                             isDarkMode: _isDarkMode,
-                                            palette: _artBackdropPalette,
+                                            palette: _viewedAlbumPalette ??
+                                                _artBackdropPalette,
                                           ),
                                         ),
                                       ),

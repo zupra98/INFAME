@@ -52,7 +52,7 @@ List<Color> _blobPaletteFrom(List<Color> palette) {
   return picked;
 }
 
-class _NeonBlobBackground extends StatelessWidget {
+class _NeonBlobBackground extends StatefulWidget {
   final bool isDarkMode;
 
   /// Colours taken from the playing album's cover. Null keeps the app's own
@@ -62,7 +62,88 @@ class _NeonBlobBackground extends StatelessWidget {
   const _NeonBlobBackground({required this.isDarkMode, this.palette});
 
   @override
+  State<_NeonBlobBackground> createState() => _NeonBlobBackgroundState();
+}
+
+class _NeonBlobBackgroundState extends State<_NeonBlobBackground>
+    with SingleTickerProviderStateMixin {
+  /// Long enough to read as a fade, short enough to feel immediate.
+  late final AnimationController _fade = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 600),
+    value: 1,
+  );
+  /// The palette the screen is fading away from.
+  List<Color>? _previous;
+
+  @override
+  void initState() {
+    super.initState();
+    _fade.addStatusListener((status) {
+      if (status == AnimationStatus.completed && _previous != null) {
+        setState(() => _previous = null);
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _fade.dispose();
+    super.dispose();
+  }
+
+  bool _samePalette(List<Color>? a, List<Color>? b) {
+    if (a == null || b == null) return a == null && b == null;
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i].toARGB32() != b[i].toARGB32()) return false;
+    }
+    return true;
+  }
+
+  @override
+  void didUpdateWidget(covariant _NeonBlobBackground oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (_samePalette(oldWidget.palette, widget.palette)) return;
+    // Turning the switch off, or a screen with no cover yet, snaps instead:
+    // dissolving into the app's own purple would read as a glitch.
+    if (oldWidget.palette == null || widget.palette == null) {
+      _previous = null;
+      _fade.value = 1;
+      return;
+    }
+    _previous = oldWidget.palette;
+    _fade.forward(from: 0);
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final previous = _previous;
+    if (previous == null) return _buildBackdrop(widget.palette);
+
+    // A dissolve of the two finished looks, not a mix of their colours.
+    // Lerping slot by slot sent a yellow record through olive and could swap
+    // which cover colour a glow used, which read as a jump in the middle.
+    return AnimatedBuilder(
+      animation: _fade,
+      builder: (_, __) {
+        if (_fade.isCompleted) return _buildBackdrop(widget.palette);
+        return Stack(
+          fit: StackFit.expand,
+          children: [
+            _buildBackdrop(previous),
+            Opacity(
+              opacity: Curves.easeInOut.transform(_fade.value),
+              child: _buildBackdrop(widget.palette),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _buildBackdrop(List<Color>? palette) {
+    final isDarkMode = widget.isDarkMode;
     // Album art is usually far more saturated than the old purple default,
     // so the blobs have to be allowed to show it instead of sitting at half
     // strength behind the scrim.
@@ -74,9 +155,9 @@ class _NeonBlobBackground extends StatelessWidget {
     // turning blue and purple, so that state stays neutral instead.
     final artPalette = palette == null
         ? null
-        : (_isArtPalette(palette!)
+        : (_isArtPalette(palette)
             ? palette
-            : <Color>[palette!.first, palette!.first]);
+            : <Color>[palette.first, palette.first]);
 
     final tuned = artPalette == null
         ? null

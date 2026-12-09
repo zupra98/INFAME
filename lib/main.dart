@@ -1111,10 +1111,22 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
         colors[2].toARGB32() == _defaultDynamicColors[2].toARGB32();
   }
 
-  /// The one palette Home, the album page and the player share. Null means the
-  /// app's own purple and magenta.
+  /// The one palette Home and the player share. Null means the app's own
+  /// purple and magenta.
   List<Color>? get _artBackdropPalette =>
       _artBackground ? _safeColors(_currentDynamicColors) : null;
+
+  /// The album page's own colours, which are the opened album's and not always
+  /// the playing album's. The room keeps the playing album's colour; only this
+  /// page paints its album. Null falls back to the playing palette.
+  List<Color>? get _viewedAlbumPalette {
+    if (!_artBackground) return null;
+    final album = _viewingAlbum;
+    if (album == null) return null;
+    final colors =
+        _albumColorCache[_albumCacheKey(album, source: 'viewed_palette')];
+    return _isStalePaletteEntry(colors) ? null : colors;
+  }
 
   /// A glow colour taken from the shared palette, so the album page and the
   /// player stop painting their own purple over an album that is not purple.
@@ -5810,7 +5822,9 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
         found++;
         _verboseScanLog(
             'Cover accepted album=$albumKey url=$embedded source=embedded');
-        await _extractAlbumColors(embedded, albumName);
+        // A scan must not repaint the app while a record plays.
+        await _extractAlbumColors(embedded, albumName,
+            apply: _nowPlaying.track == null);
         continue;
       }
 
@@ -6163,7 +6177,10 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     _librarySearchTextCache.clear();
     await _persistAlbums();
     await _saveLibraryTrackIndex();
-    await _extractAlbumColors(coverPath, _albumTitleForArtwork(album));
+    // Only repaint when this is the album the player is using. Another album's
+    // new cover used to recolour Home while a different record played.
+    await _extractAlbumColors(coverPath, _albumTitleForArtwork(album),
+        apply: _nowPlaying.track == null || _currentPlayingAlbumId() == albumId);
     _invalidateHomeBrowseCache();
     _invalidateLibraryBrowseCache();
     if (mounted) setState(() {});
@@ -6721,7 +6738,9 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
         }
       });
       await _persistAlbums();
-      await _extractAlbumColors(embedded, albumName);
+      await _extractAlbumColors(embedded, albumName,
+          apply:
+              _nowPlaying.track == null || _currentPlayingAlbumId() == albumId);
       _showSuccess('Embedded album cover restored.');
       return;
     }
@@ -6747,7 +6766,8 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     });
 
     await _persistAlbums();
-    await _extractAlbumColors(fetched, albumName);
+    await _extractAlbumColors(fetched, albumName,
+        apply: _nowPlaying.track == null || _currentPlayingAlbumId() == albumId);
     _showSuccess('Album cover refreshed.');
   }
 
@@ -6837,7 +6857,8 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     });
 
     await _persistAlbums();
-    await _extractAlbumColors(saved, albumName);
+    await _extractAlbumColors(saved, albumName,
+        apply: _nowPlaying.track == null || _currentPlayingAlbumId() == albumId);
     _showSuccess('Cover updated.');
   }
 
@@ -7887,10 +7908,14 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     return children;
   }
 
+  /// [apply] false reads and caches the colours without repainting the app.
+  /// It is used while a different album plays: the player owns the palette, so
+  /// opening or editing another album must not recolour Home or the player.
   Future<void> _extractAlbumColors(
     String coverUrl,
     String albumName, {
     String? cacheKey,
+    bool apply = true,
   }) async {
     // No more hue-from-the-title fallback: an album with no readable cover
     // keeps the app palette instead of inventing a colour from its name.
@@ -7898,23 +7923,33 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     final key =
         cacheKey?.trim().isNotEmpty == true ? cacheKey!.trim() : albumName;
 
+    // With [apply] off the colours are only cached, but the album page still
+    // wants this album's own glow behind its cover, so it repaints once.
+    void use(List<Color> palette) {
+      if (apply) {
+        _applyDynamicPalette(palette);
+      } else if (mounted) {
+        setState(() {});
+      }
+    }
+
     final cached = _albumColorCache[key];
     if (!_isStalePaletteEntry(cached)) {
-      _applyDynamicPalette(cached!);
+      use(cached!);
       return;
     }
 
     if (coverUrl.isEmpty) {
       _albumColorCache[key] = fallback;
       _saveAlbumColorCache();
-      _applyDynamicPalette(fallback);
+      use(fallback);
       return;
     }
 
     if (_isBlockedCoverSource(coverUrl)) {
       _albumColorCache[key] = fallback;
       _saveAlbumColorCache();
-      _applyDynamicPalette(fallback);
+      use(fallback);
       return;
     }
 
@@ -7944,11 +7979,11 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
       _albumColorCache[key] = extracted;
       _saveAlbumColorCache();
       if (!mounted) return;
-      _applyDynamicPalette(extracted);
+      use(extracted);
     } catch (_) {
       _albumColorCache[key] = fallback;
       _saveAlbumColorCache();
-      _applyDynamicPalette(fallback);
+      use(fallback);
     }
   }
 
@@ -8040,6 +8075,8 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
         normalizedAlbum['cover'] ?? '',
         albumName,
         cacheKey: albumId,
+        // A playing album keeps the palette; this only warms the cache.
+        apply: _nowPlaying.track == null,
       );
     });
 
@@ -9092,16 +9129,23 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     final paletteName =
         playingAlbum != null ? _resolvedAlbumTitle(playingAlbum) : '';
     final cachedPalette = _albumColorCache[paletteKey];
-    if (!_isStalePaletteEntry(cachedPalette)) {
+    final paletteApplied = !_isStalePaletteEntry(cachedPalette);
+    if (paletteApplied) {
       _applyDynamicPalette(cachedPalette!);
     } else if (paletteCover.isNotEmpty) {
+      // Read just after playback starts; the colours land on the player then.
       unawaited(_extractAlbumColors(
         paletteCover,
         paletteName,
         cacheKey: paletteKey,
       ));
     }
-    final activeColors = List<Color>.from(colors ?? _currentDynamicColors);
+    // Read the palette back after applying it. The colours a page passed in
+    // were read when that page was built, so they can belong to the album the
+    // player just left, which kept the mini player and the big player on the
+    // previous album's colour.
+    final activeColors = List<Color>.from(
+        paletteApplied ? _currentDynamicColors : (colors ?? _currentDynamicColors));
 
     final perfSw = Stopwatch()..start();
     final perfTotalSw = Stopwatch()..start();
