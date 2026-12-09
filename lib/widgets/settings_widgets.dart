@@ -409,7 +409,7 @@ extension _SettingsWidgetsExtension on _MainScreenState {
                               accent: accent,
                               isDarkMode: _isDarkMode,
                               subtitle:
-                                  '${_isDarkMode ? 'Dark' : 'Light'} • ${_accentModeLabelForMode(_accentMode)}',
+                                  '${_isDarkMode ? 'Dark' : 'Light'} • ${_artBackground ? 'Album colours' : _accentModeLabelForMode(_accentMode)}',
                               children: [
                                 _SettingsSwitchRow(
                                   icon: _isDarkMode
@@ -430,15 +430,37 @@ extension _SettingsWidgetsExtension on _MainScreenState {
                                     _saveUiPreferences();
                                   },
                                 ),
-                                _SettingsActionRow(
-                                  icon: Icons.color_lens_rounded,
-                                  title:
-                                      'Accent: ${_accentModeLabelForMode(_accentMode)}',
-                                  subtitle:
-                                      'Cycles White, Champagne, Soft Blue and Pink.',
+                                // The accent picker only matters when the album
+                                // colours are off, so it sits behind the same
+                                // switch instead of fighting it.
+                                if (!_artBackground)
+                                  _SettingsActionRow(
+                                    icon: Icons.color_lens_rounded,
+                                    title:
+                                        'Accent: ${_accentModeLabelForMode(_accentMode)}',
+                                    subtitle:
+                                        'Cycles White, Champagne, Soft Blue and Pink.',
+                                    accent: accent,
+                                    isDarkMode: _isDarkMode,
+                                    onTap: () => _cycleAccentMode(setSheetState),
+                                  ),
+                                _SettingsSwitchRow(
+                                  icon: Icons.auto_awesome_mosaic_rounded,
+                                  title: 'Match app to album art',
+                                  subtitle: _artBackground
+                                      ? 'On: the background and the accents follow the cover of the playing album, on every screen.'
+                                      : 'Off: the app uses its own purple background and the accent picked above.',
+                                  value: _artBackground,
                                   accent: accent,
                                   isDarkMode: _isDarkMode,
-                                  onTap: () => _cycleAccentMode(setSheetState),
+                                  onChanged: (value) {
+                                    _settingsSetState(
+                                      () => _artBackground = value,
+                                    );
+                                    _applyDynamicPalette(_albumArtColors);
+                                    setSheetState(() {});
+                                    _saveUiPreferences();
+                                  },
                                 ),
                               ],
                             ),

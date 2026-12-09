@@ -64,7 +64,12 @@ extension _PlayerShellWidgetsExtension on _MainScreenState {
       resizeToAvoidBottomInset: false,
       body: Stack(
         children: [
-          Positioned.fill(child: _NeonBlobBackground(isDarkMode: _isDarkMode)),
+          Positioned.fill(
+            child: _NeonBlobBackground(
+              isDarkMode: _isDarkMode,
+              palette: _artBackdropPalette,
+            ),
+          ),
           SafeArea(
             bottom: false,
             child: Stack(
@@ -93,28 +98,41 @@ extension _PlayerShellWidgetsExtension on _MainScreenState {
                           ? const SizedBox.shrink(key: ValueKey('album-none'))
                           : DecoratedBox(
                               key: const ValueKey('album-page'),
-                              decoration: BoxDecoration(
-                                // Opaque at every stop: the glow is the accent
-                                // blended into the background colour, not a
-                                // translucent layer over the feed.
-                                gradient: RadialGradient(
-                                  center: const Alignment(0, -0.9),
-                                  radius: 1.2,
-                                  colors: [
-                                    Color.alphaBlend(
-                                      (_isDarkMode
-                                              ? _neonPurple
-                                              : _neonMagenta)
-                                          .withOpacity(
-                                              _isDarkMode ? 0.22 : 0.14),
-                                      bgColor,
+                              decoration: BoxDecoration(color: bgColor),
+                              child: Stack(
+                                children: [
+                                  // The same background widget as the shell,
+                                  // shifted to screen coordinates so the blobs
+                                  // line up exactly with Home. The page sits
+                                  // inside the SafeArea, so without the offset
+                                  // the status-bar strip and the page showed
+                                  // two different colours with a seam between.
+                                  Positioned.fill(
+                                    child: Transform.translate(
+                                      offset: Offset(
+                                          0, -MediaQuery.of(context).padding.top),
+                                      child: OverflowBox(
+                                        alignment: Alignment.topCenter,
+                                        minHeight: 0,
+                                        maxHeight: double.infinity,
+                                        child: SizedBox(
+                                          width: MediaQuery.of(context)
+                                              .size
+                                              .width,
+                                          height: MediaQuery.of(context)
+                                              .size
+                                              .height,
+                                          child: _NeonBlobBackground(
+                                            isDarkMode: _isDarkMode,
+                                            palette: _artBackdropPalette,
+                                          ),
+                                        ),
+                                      ),
                                     ),
-                                    bgColor,
-                                  ],
-                                  stops: const [0, 0.55],
-                                ),
+                                  ),
+                                  Positioned.fill(child: _buildAlbumView()),
+                                ],
                               ),
-                              child: _buildAlbumView(),
                             ),
                     ),
                   ),
@@ -142,16 +160,12 @@ extension _PlayerShellWidgetsExtension on _MainScreenState {
                           : _lightGlassBase.withOpacity(0.86),
                       borderRadius: BorderRadius.circular(28),
                       border: Border.all(
-                        color: _isDarkMode
-                            ? _neonPurple.withOpacity(0.25)
-                            : _lightAccentPink.withOpacity(0.22),
+                        color: _paletteGlowPrimary.withOpacity(0.25),
                         width: 1,
                       ),
                       boxShadow: [
                         BoxShadow(
-                          color: _isDarkMode
-                              ? _neonPurple.withOpacity(0.15)
-                              : _lightAccentPink.withOpacity(0.12),
+                          color: _paletteGlowPrimary.withOpacity(0.15),
                           blurRadius: 24,
                           offset: const Offset(0, 12),
                         ),
@@ -166,6 +180,8 @@ extension _PlayerShellWidgetsExtension on _MainScreenState {
                             label: 'Home',
                             isDarkMode: _isDarkMode,
                             isSelected: _navIndex == 0,
+                            accent: _albumAccent(
+                                _currentDynamicColors, _isDarkMode),
                             onTap: () => _selectRootTab(0),
                           ),
                         ),
@@ -175,6 +191,8 @@ extension _PlayerShellWidgetsExtension on _MainScreenState {
                             label: 'Library',
                             isDarkMode: _isDarkMode,
                             isSelected: _navIndex == 1,
+                            accent: _albumAccent(
+                                _currentDynamicColors, _isDarkMode),
                             onTap: () => _selectRootTab(1),
                           ),
                         ),
@@ -305,7 +323,9 @@ extension _PlayerShellWidgetsExtension on _MainScreenState {
         _mainShellSetState(() {
           _navIndex = index;
           _viewingAlbum = null;
-          _currentDynamicColors = List<Color>.from(_defaultDynamicColors);
+          // The palette belongs to what is playing, not to the page you are
+          // looking at. Resetting it here is what turned Home pink again
+          // while a yellow album played.
         });
       },
       itemBuilder: (context, index) {
@@ -592,7 +612,7 @@ extension _PlayerShellWidgetsExtension on _MainScreenState {
         if (track == null) {
           final textColor = _isDarkMode ? _darkTextPri : _lightTextPri;
           final subTextColor = _isDarkMode ? _darkTextSub : _lightTextSub;
-          final accent = _isDarkMode ? _neonPurple : _lightAccentPink;
+          final accent = _paletteGlowPrimary;
           return Center(
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 36),
@@ -647,6 +667,7 @@ extension _PlayerShellWidgetsExtension on _MainScreenState {
           onRemoveQueueItemAt: _removeQueueItemAt,
           onClearUpcomingQueue: _clearUpcomingQueue,
           isDarkMode: _isDarkMode,
+          backdropPalette: _artBackdropPalette,
           albumName: albumName,
           coverForTrack: _queueCoverForTrack,
           isLiked: _isTrackLiked(track),

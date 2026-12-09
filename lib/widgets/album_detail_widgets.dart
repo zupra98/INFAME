@@ -19,7 +19,7 @@ extension _AlbumDetailWidgetsExtension on _MainScreenState {
             .trim();
     final coverUrl = album['cover'] ?? brain['cover'] ?? '';
     final colors = _safeColors(_currentDynamicColors);
-    final glowColor = _isDarkMode ? _neonPurple : _neonMagenta;
+    final glowColor = _paletteGlowSecondary;
     final fallbackGradient = getAlbumGradient(albumName);
     final albumDetails = [
       if (artist.trim().isNotEmpty) artist.trim(),
@@ -275,7 +275,7 @@ extension _AlbumDetailWidgetsExtension on _MainScreenState {
                       child: _AlbumActionButton(
                         icon: Icons.play_arrow_rounded,
                         label: 'Play',
-                        accent: _isDarkMode ? Colors.white : _neonMagenta,
+                        accent: _albumAccent(_currentDynamicColors, _isDarkMode),
                         primary: true,
                         onTap: () => _playCurrentAlbum(),
                       ),
@@ -285,7 +285,7 @@ extension _AlbumDetailWidgetsExtension on _MainScreenState {
                       child: _AlbumActionButton(
                         icon: Icons.shuffle_rounded,
                         label: 'Shuffle',
-                        accent: _isDarkMode ? Colors.white : _neonMagenta,
+                        accent: _albumAccent(_currentDynamicColors, _isDarkMode),
                         onTap: () => _playCurrentAlbum(shuffle: true),
                       ),
                     ),
@@ -329,9 +329,12 @@ extension _AlbumDetailWidgetsExtension on _MainScreenState {
                                     .clamp(0.0, 1.0)
                                 : null,
                             minHeight: 4,
-                            backgroundColor: Colors.white.withOpacity(0.13),
-                            valueColor:
-                                AlwaysStoppedAnimation<Color>(glowColor),
+                            backgroundColor: _albumAccent(
+                                    _currentDynamicColors, _isDarkMode)
+                                .withOpacity(0.16),
+                            valueColor: AlwaysStoppedAnimation<Color>(
+                                _albumAccent(
+                                    _currentDynamicColors, _isDarkMode)),
                           ),
                         ),
                       ],
@@ -343,8 +346,12 @@ extension _AlbumDetailWidgetsExtension on _MainScreenState {
           ),
         ),
         if (_loadingAlbum)
-          const SliverFillRemaining(
-            child: Center(child: CircularProgressIndicator(color: _pink)),
+          SliverFillRemaining(
+            child: Center(
+              child: CircularProgressIndicator(
+                color: _albumAccent(_currentDynamicColors, _isDarkMode),
+              ),
+            ),
           )
         else if (_albumTracks.isEmpty)
           const SliverFillRemaining(

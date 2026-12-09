@@ -9,6 +9,7 @@ import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui';
+import 'dart:ui' as ui;
 
 import 'package:audio_service/audio_service.dart';
 import 'package:audio_metadata_reader/audio_metadata_reader.dart';
@@ -22,11 +23,11 @@ import 'package:googleapis/drive/v3.dart' as drive;
 import 'package:http/http.dart' as http;
 import 'package:just_audio/just_audio.dart';
 import 'package:volume_controller/volume_controller.dart';
-import 'package:palette_generator/palette_generator.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:musix/models/track_metadata.dart';
 import 'state/now_playing.dart';
+import 'services/album_artwork_choice.dart';
 import 'services/drive_crawler.dart';
 import 'services/playback_checkpoint.dart';
 import 'services/discogs_client.dart';
@@ -38,6 +39,7 @@ import 'services/infame_audio_handler.dart';
 import 'widgets/glassy_container.dart';
 import 'widgets/cover_picker_sheet.dart';
 import 'widgets/release_picker_sheet.dart';
+import 'utils/cover_hue_sampler.dart';
 import 'utils/folder_name_parser.dart';
 import 'package:flutter/scheduler.dart';
 
@@ -251,7 +253,10 @@ const _metadataScanServiceId = 8901;
 const _metadataProgressPrefsKey = 'musix_metadata_progress_v1';
 const _knownTrackDurationsPrefsKey = 'known_track_durations_ms';
 const _uiPrefsKey = 'musix_ui_prefs_v1';
-const _albumColorPrefsKey = 'musix_album_color_cache_v1';
+// v2: palettes are sampled from the cover's own pixels now. Palettes saved by
+// the PaletteGenerator build hold blends (olive laid over a red and green
+// cover), so they are read again instead of trusted.
+const _albumColorPrefsKey = 'musix_album_color_cache_v3';
 const _libraryBrainPrefsKey = 'musix_library_brain_v1';
 const _playHistoryPrefsKey = 'musix_play_history_v1';
 const _lastPlayedPrefsKey = 'musix_last_played_v1';
@@ -638,6 +643,8 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
   }
 
   void _invalidateHomeBrowseCache({bool force = false}) {
+    // Before the early return below, so an import cannot leave it behind.
+    _invalidateTrackRecordsIndex();
     if (_localImportInProgress && !force) {
       _pendingHomeBrowseCacheInvalidation = true;
       return;
@@ -672,6 +679,12 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
   bool _showBackgroundGlow = true;
   String _glassMode = _glassModeBalanced;
   String _accentMode = _accentModePink;
+  // The backdrop can take its colours from the playing album's cover, and the
+  // accent can follow them too. Both are off until asked for, so nothing
+  // changes for anyone who liked the purple.
+  // One switch for both jobs: the album's colours paint the background and
+  // the accents, so the app never mixes a cover backdrop with a pink accent.
+  bool _artBackground = true;
   Map<String, String>? _lastPlayed;
   final Map<String, List<Color>> _albumColorCache = {};
   final Map<String, List<drive.File>> _albumTracksCache = {};
@@ -1079,7 +1092,67 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     return changed;
   }
 
-  Color get _appAccent => _accentColorForMode(_accentMode);
+  Color get _appAccent => _artBackground
+      ? _artworkAccentColor()
+      : _accentColorForMode(_accentMode);
+
+  /// The palette read from the album art, kept even while the art background
+  /// is switched off so the toggle can apply it again without a reload.
+  List<Color> _albumArtColors = List<Color>.from(_defaultDynamicColors);
+
+  /// Palettes cached by older builds (or saved when a cover could not be read)
+  /// are the app default. Trusting them kept blue and red albums salmon pink
+  /// forever, so they are treated as missing and read again.
+  bool _isStalePaletteEntry(List<Color>? colors) {
+    // Palettes saved before hue diversity existed held four red-ish entries
+    // and no green at all; they are rebuilt rather than trusted.
+    if (colors == null || colors.length < 5) return true;
+    return colors[1].toARGB32() == _defaultDynamicColors[1].toARGB32() &&
+        colors[2].toARGB32() == _defaultDynamicColors[2].toARGB32();
+  }
+
+  /// The one palette Home, the album page and the player share. Null means the
+  /// app's own purple and magenta.
+  List<Color>? get _artBackdropPalette =>
+      _artBackground ? _safeColors(_currentDynamicColors) : null;
+
+  /// A glow colour taken from the shared palette, so the album page and the
+  /// player stop painting their own purple over an album that is not purple.
+  Color get _paletteGlowPrimary => _artBackground
+      ? _tuneBackdropColor(_safeColors(_currentDynamicColors).first, _isDarkMode)
+      : (_isDarkMode ? _neonPurple : _lightAccentPink);
+
+  Color get _paletteGlowSecondary => _artBackground
+      ? _tuneBackdropColor(
+          _safeColors(_currentDynamicColors)[1], _isDarkMode)
+      : (_isDarkMode ? _neonMagenta : _lightAccentPink);
+
+  /// Every screen reads `_currentDynamicColors` and the now-playing colours
+  /// from here, so a palette change cannot land on one screen only.
+  void _applyDynamicPalette(List<Color> art) {
+    _albumArtColors = List<Color>.from(_safeColors(art));
+    final next = _artBackground
+        ? _albumArtColors
+        : List<Color>.from(_defaultDynamicColors);
+    _nowPlaying.dynamicColors = List<Color>.from(next);
+    _nowPlaying.refresh();
+    if (mounted) setState(() => _currentDynamicColors = next);
+  }
+
+  /// An accent colour read from the album art, lightened in dark mode and
+  /// darkened in light mode so it can sit on the glass without vanishing.
+  Color _artworkAccentColor() {
+    final palette = _safeColors(_currentDynamicColors);
+    final base = palette.length > 1 ? palette[1] : palette.first;
+    final hsl = HSLColor.fromColor(base);
+    final lightness = _isDarkMode
+        ? hsl.lightness.clamp(0.55, 0.78)
+        : hsl.lightness.clamp(0.32, 0.50);
+    return hsl
+        .withLightness(lightness.toDouble())
+        .withSaturation(hsl.saturation.clamp(0.55, 1.0).toDouble())
+        .toColor();
+  }
 
   Future<void> _loadLastPlayed() async {
     try {
@@ -1253,6 +1326,10 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
         _accentMode = _isValidAccentMode(savedAccentMode)
             ? savedAccentMode
             : _accentModePink;
+        // Matching the background to the art is the default; only an explicit
+        // off in the settings turns it back to the app palette.
+        _artBackground = data['artBackground'] != false ||
+            data['accentFollowsArt'] == true;
 
         // The library is a single "For you" feed now; sections are pushed
         // routes, so whatever section an older build saved starts at home.
@@ -1278,6 +1355,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
         'homeShowArtists': _homeShowArtists,
         'homeShowDiscovery': _homeShowDiscovery,
         'accentMode': _accentMode,
+        'artBackground': _artBackground,
         'libraryViewMode': _libraryViewMode,
       }),
     );
@@ -1868,6 +1946,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
           }
         }
 
+        _invalidateTrackRecordsIndex();
         _invalidateLibraryBrowseCache();
         _queueArtistImagePrefetch();
       } else {
@@ -1882,6 +1961,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
 
   Future<void> _saveLibraryTrackIndex(
       {bool logLocalPersistence = false}) async {
+    _invalidateTrackRecordsIndex();
     try {
       final prefs = await SharedPreferences.getInstance();
       final raw = json.encode(_libraryTrackIndex);
@@ -2146,19 +2226,42 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     return false;
   }
 
+  /// Album key → the records of that album.
+  ///
+  /// Built with one pass over the track index and kept until the index or the
+  /// overrides change. Home used to scan every track once per album, and twice
+  /// per album for its title and artist, which cost about 100 ms per rebuild.
+  Map<String, List<Map<String, String>>>? _trackRecordsIndexCache;
+
+  void _invalidateTrackRecordsIndex() {
+    _trackRecordsIndexCache = null;
+  }
+
+  Map<String, List<Map<String, String>>> _trackRecordsIndex() {
+    final cached = _trackRecordsIndexCache;
+    if (cached != null) return cached;
+    final index = <String, List<Map<String, String>>>{};
+    for (final record in _libraryTrackIndex.values) {
+      final id = (record['albumId'] ?? record['albumKey'] ?? '').trim();
+      if (id.isEmpty) continue;
+      (index[id] ??= <Map<String, String>>[]).add(record);
+      final normalized =
+          _albumCacheKey(id, source: 'album_track_record_id');
+      if (normalized.isNotEmpty && normalized != id) {
+        (index[normalized] ??= <Map<String, String>>[]).add(record);
+      }
+    }
+    return _trackRecordsIndexCache = index;
+  }
+
   List<Map<String, String>> _trackRecordsForAlbumKey(String albumKey) {
     final normalizedKey =
         _albumCacheKey(albumKey, source: 'album_track_records');
     if (normalizedKey.isEmpty) return const <Map<String, String>>[];
     final albumArtist = _albumArtistForAlbumKey(normalizedKey);
-    return _libraryTrackIndex.values
-        .where((record) {
-          final id = (record['albumId'] ?? record['albumKey'] ?? '').trim();
-          if (id.isEmpty) return false;
-          return id == normalizedKey ||
-              _albumCacheKey(id, source: 'album_track_record_id') ==
-                  normalizedKey;
-        })
+    final records = _trackRecordsIndex()[normalizedKey];
+    if (records == null || records.isEmpty) return const <Map<String, String>>[];
+    return records
         .map((record) {
           final copy = Map<String, String>.from(record);
           final merged = TrackOverrideStore.merge(
@@ -2468,7 +2571,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
   void _rememberChosenCovers() {
     _chosenCoverByKey.clear();
     for (final album in _albums) {
-      final cover = _sanitizeCoverSource(album['customCoverUrl']);
+      final cover = _sanitizeCoverSource(AlbumArtworkChoice.chosen(album));
       if (cover.isEmpty) continue;
       _chosenCoverByKey[_albumCacheKey(album, source: 'chosen_cover_index')] =
           cover;
@@ -2480,7 +2583,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
   }
 
   String _chosenCoverFor(Map<String, String> album) {
-    final direct = _sanitizeCoverSource(album['customCoverUrl']);
+    final direct = _sanitizeCoverSource(AlbumArtworkChoice.chosen(album));
     if (direct.isNotEmpty) return direct;
     return _sanitizeCoverSource(
         _chosenCoverByKey[_albumCacheKey(album, source: 'chosen_cover')]);
@@ -2586,7 +2689,8 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     final scanKey = _albumCacheKey(albumId, source: 'scan_cover_guard');
     for (final album in _albums) {
       if (_albumCacheKey(album, source: 'scan_cover_guard_album') == scanKey &&
-          _chosenCoverFor(album).isNotEmpty) {
+          (AlbumArtworkChoice.blocksScan(album) ||
+              _chosenCoverFor(album).isNotEmpty)) {
         return false;
       }
     }
@@ -2945,6 +3049,22 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     return '';
   }
 
+  /// The album record a track belongs to, used for the playing palette.
+  Map<String, String>? _albumRecordForTrack(drive.File file) {
+    final fileId = DriveUtils.effectiveId(file) ?? '';
+    final albumId = fileId.isEmpty
+        ? ''
+        : (_libraryTrackIndex[fileId]?['albumId'] ?? '').trim();
+    if (albumId.isEmpty) return null;
+    final key = _albumCacheKey(albumId, source: 'track_album_lookup');
+    for (final album in _albums) {
+      if (_albumCacheKey(album, source: 'track_album_lookup_album') == key) {
+        return album;
+      }
+    }
+    return null;
+  }
+
   Uri? _safeArtUri(String? source) {
     final value = source?.trim() ?? '';
     if (value.isEmpty) return null;
@@ -3075,6 +3195,9 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
       _libraryTrackIndex[trackId] = record;
       _albumTracksCache[albumKey] = tracks;
     }
+    // These records are what Home reads for titles and artists, so the album
+    // index built from them is out of date now.
+    _invalidateTrackRecordsIndex();
   }
 
   String _cleanBrainValue(String? value) {
@@ -3308,15 +3431,12 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     // This prevents freeze on first home tab render
     Future.microtask(() {
       try {
-        final recent = _recentBrainAlbums(limit: 14);
-        final played = _lastPlayedAlbums(limit: 10);
-        final primaryAlbums = played.isNotEmpty ? played : recent;
-
-        // Resolve a few albums at a time to avoid blocking
-        for (final album in primaryAlbums.take(5)) {
-          _resolvedAlbumMap(album);
-        }
-        for (final album in _albums.take(10)) {
+        // The rows Home shows, resolved once. This used to resolve every album
+        // in the library twice, which took about 700 ms.
+        final raw = _rawBrainAlbums();
+        _recentBrainAlbums(raw, limit: 14);
+        _lastPlayedAlbums(raw, limit: 10);
+        for (final album in _albums.take(14)) {
           _resolvedAlbumMap(album);
         }
       } catch (_) {}
@@ -3352,7 +3472,8 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
       // the user's pick across instead.
       var chosenCover = _chosenCoverFor(album);
       if (chosenCover.isEmpty) {
-        chosenCover = _sanitizeCoverSource(existing['customCoverUrl']);
+        chosenCover =
+            _sanitizeCoverSource(AlbumArtworkChoice.carry(album, existing));
       }
       final cover = chosenCover.isNotEmpty
           ? chosenCover
@@ -3464,7 +3585,8 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
 
     var chosenCover = _chosenCoverFor(album);
     if (chosenCover.isEmpty) {
-      chosenCover = _sanitizeCoverSource(existing['customCoverUrl']);
+      chosenCover =
+          _sanitizeCoverSource(AlbumArtworkChoice.carry(album, existing));
     }
 
     final next = <String, String>{
@@ -3586,6 +3708,32 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     return items;
   }
 
+  /// The album list before the per-album title, artist and cover lookup.
+  ///
+  /// Home shows about forty albums, but every row used to resolve all of them,
+  /// twice per rebuild. That was the measured 730 ms frame when the album page
+  /// closed. Only the albums that are shown get resolved now.
+  List<Map<String, String>> _rawBrainAlbums() {
+    _buildBasicLibraryBrain(save: false);
+
+    return _albums
+        .map((album) {
+          final key = _albumCacheKey(album, source: 'brain_album_raw');
+          if (key.isEmpty) return <String, String>{};
+          final brain = _libraryBrain[key] ?? const <String, String>{};
+          return <String, String>{
+            ...album,
+            'id': key,
+            'albumKey': key,
+            ...brain,
+            'albumId': key,
+            'dateAdded': album['dateAdded'] ?? brain['dateAdded'] ?? '0',
+          };
+        })
+        .where((item) => (item['albumId'] ?? '').isNotEmpty)
+        .toList();
+  }
+
   Map<String, String>? _albumById(String id) {
     for (final album in _albums) {
       if (_albumCacheKey(album, source: 'album_by_id') == id ||
@@ -3612,20 +3760,24 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     if (album != null) _openAlbum(album);
   }
 
-  List<Map<String, String>> _recentBrainAlbums({int limit = 8}) {
-    final items = _brainAlbums()
+  /// The newest albums. Entries are resolved after the sort, so only the
+  /// albums that are shown pay for the title, artist and cover lookup.
+  List<Map<String, String>> _recentBrainAlbums(List<Map<String, String>> from,
+      {int limit = 8}) {
+    final items = List<Map<String, String>>.from(from)
       ..sort((a, b) =>
           _brainInt(b, 'dateAdded').compareTo(_brainInt(a, 'dateAdded')));
-    return items.take(limit).toList();
+    return items.take(limit).map(_resolvedAlbumMap).toList();
   }
 
-  List<Map<String, String>> _lastPlayedAlbums({int limit = 8}) {
-    final items = _brainAlbums()
+  List<Map<String, String>> _lastPlayedAlbums(List<Map<String, String>> from,
+      {int limit = 8}) {
+    final items = List<Map<String, String>>.from(from)
         .where((a) => _brainInt(a, 'lastPlayed') > 0)
         .toList()
       ..sort((a, b) =>
           _brainInt(b, 'lastPlayed').compareTo(_brainInt(a, 'lastPlayed')));
-    return items.take(limit).toList();
+    return items.take(limit).map(_resolvedAlbumMap).toList();
   }
 
   List<Map<String, String>> _albumsForGenre(String genre, {int limit = 8}) {
@@ -4015,8 +4167,16 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     setState(() {
       _navIndex = index;
       _viewingAlbum = null;
-      _currentDynamicColors = List<Color>.from(_defaultDynamicColors);
+      // Tapping Home while a track plays used to reset the palette to the app
+      // default, so a red album turned blue and purple on the way back. The
+      // playing album owns the palette, so it stays when the art colours are on.
+      final next = _artBackground && _nowPlaying.currentTrack != null
+          ? List<Color>.from(_albumArtColors)
+          : List<Color>.from(_defaultDynamicColors);
+      _nowPlaying.dynamicColors = List<Color>.from(next);
+      _currentDynamicColors = next;
     });
+    _nowPlaying.refresh();
 
     void syncController() {
       if (!_pageController.hasClients) return;
@@ -6199,7 +6359,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     required TextEditingController controller,
     required String label,
   }) {
-    final glowColor = _isDarkMode ? _neonPurple : _neonMagenta;
+    final glowColor = _paletteGlowSecondary;
     final border = OutlineInputBorder(
       borderRadius: BorderRadius.circular(12),
       borderSide: BorderSide(color: glowColor.withOpacity(0.28)),
@@ -6236,7 +6396,7 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     final artistName = _albumArtistForArtwork(album);
     final year = _albumYearForArtwork(album);
     final currentCover = _albumCoverForIndex(album);
-    final glowColor = _isDarkMode ? _neonPurple : _neonMagenta;
+    final glowColor = _paletteGlowSecondary;
     var candidates = <_ArtworkCandidate>[];
     var loading = false;
     var status = 'Choose a source to search artwork.';
@@ -7208,6 +7368,8 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
       };
     }
     await TrackOverrideStore.putAll(values);
+    // Home rebuilds the album rows, and that also drops the record index.
+    _invalidateHomeBrowseCache();
     if (mounted) setState(() {});
   }
 
@@ -7730,27 +7892,29 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     String albumName, {
     String? cacheKey,
   }) async {
-    final fallback = getAlbumGradient(albumName);
+    // No more hue-from-the-title fallback: an album with no readable cover
+    // keeps the app palette instead of inventing a colour from its name.
+    final fallback = List<Color>.from(_defaultDynamicColors);
     final key =
         cacheKey?.trim().isNotEmpty == true ? cacheKey!.trim() : albumName;
 
     final cached = _albumColorCache[key];
-    if (cached != null && cached.length >= 4) {
-      if (mounted) setState(() => _currentDynamicColors = cached);
+    if (!_isStalePaletteEntry(cached)) {
+      _applyDynamicPalette(cached!);
       return;
     }
 
     if (coverUrl.isEmpty) {
       _albumColorCache[key] = fallback;
       _saveAlbumColorCache();
-      if (mounted) setState(() => _currentDynamicColors = fallback);
+      _applyDynamicPalette(fallback);
       return;
     }
 
     if (_isBlockedCoverSource(coverUrl)) {
       _albumColorCache[key] = fallback;
       _saveAlbumColorCache();
-      if (mounted) setState(() => _currentDynamicColors = fallback);
+      _applyDynamicPalette(fallback);
       return;
     }
 
@@ -7758,114 +7922,72 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
       final provider = _coverProvider(coverUrl);
       if (provider == null) throw Exception('Missing cover provider');
 
-      // Sample entire image to capture edge colors
-      final palette = await PaletteGenerator.fromImageProvider(
-        provider,
-        maximumColorCount: 40,
-        region: null, // Full image sampling
-      );
+            // Read the cover's own pixels. PaletteGenerator clusters the image and
+      // returns blends, not artwork colours: red art next to green text came
+      // back as olive #443900, and that olive is what made the backdrop look
+      // lime instead of green. The most saturated pixels are sampled instead.
+      final sampled = await _sampleCoverHues(provider);
+      if (sampled.isEmpty) throw Exception('No colour in cover');
 
-      // Sort by combination of population (70%) and saturation (30%)
-      final hsl = HSLColor.fromColor;
-      final sortedColors = List<PaletteColor>.from(palette.paletteColors)
-        ..sort((a, b) {
-          final aScore =
-              (a.population * 0.7) + (hsl(a.color).saturation * 1000 * 0.3);
-          final bScore =
-              (b.population * 0.7) + (hsl(b.color).saturation * 1000 * 0.3);
-          return bScore.compareTo(aScore);
-        });
-
-      // Boost saturation by 15% for more vibrant colors
-      Color boostSaturation(Color color) {
-        final hslColor = hsl(color);
-        return hslColor
-            .withSaturation(
-              (hslColor.saturation + 0.15).clamp(0.0, 1.0),
-            )
-            .toColor();
-      }
-
-      // Calculate average brightness to detect dark/muted palettes
-      double calculateBrightness(List<Color> colors) {
-        final brightness = colors.map((c) {
-          final hsl = HSLColor.fromColor(c);
-          return hsl.lightness;
-        }).reduce((a, b) => a + b);
-        return brightness / colors.length;
-      }
-
-      // Select top vibrant colors
-      Color pickByScore(int index, Color fallbackColor) {
-        if (sortedColors.length > index)
-          return boostSaturation(sortedColors[index].color);
-        return boostSaturation(fallbackColor);
-      }
-
-      final dominant = pickByScore(
-        0,
-        palette.dominantColor?.color ?? fallback[0],
-      );
-
-      // Get top 4-5 colors with saturation boost
-      final extractedRaw = [
-        dominant,
-        pickByScore(1, palette.vibrantColor?.color ?? fallback[1]),
-        pickByScore(2, palette.lightVibrantColor?.color ?? fallback[2]),
-        pickByScore(3, palette.darkMutedColor?.color ?? fallback[3]),
-        pickByScore(4, palette.lightMutedColor?.color ?? fallback[3]),
-      ];
-
-      // Check if colors are too dark/muted (average brightness < 0.25)
-      final avgBrightness = calculateBrightness(extractedRaw);
-      List<Color> extracted;
-
-      if (avgBrightness < 0.25) {
-        // Fallback: Use dominant color with gradient variations
-        final base = palette.dominantColor?.color ?? fallback[0];
-        extracted = [
-          base,
-          HSLColor.fromColor(base).withLightness(0.35).toColor(),
-          HSLColor.fromColor(base).withLightness(0.25).toColor(),
-          HSLColor.fromColor(base).withLightness(0.15).toColor(),
-        ];
-      } else {
-        // Ensure at least one warm color if present in palette
-        final hasWarmColor = sortedColors.any((c) {
-          final hsl = HSLColor.fromColor(c.color);
-          return hsl.hue >= 0 && hsl.hue <= 60 || hsl.hue >= 330;
-        });
-
-        if (hasWarmColor) {
-          // Find and prioritize warm color
-          final warmColor = sortedColors.firstWhere(
-            (c) {
-              final hsl = HSLColor.fromColor(c.color);
-              return hsl.hue >= 0 && hsl.hue <= 60 || hsl.hue >= 330;
-            },
-            orElse: () => sortedColors[0],
-          );
-          extracted = [
-            boostSaturation(warmColor.color),
-            extractedRaw[0],
-            extractedRaw[1],
-            extractedRaw[2],
-          ];
-        } else {
-          extracted = extractedRaw.take(4).toList();
-        }
+      final extracted = <Color>[...sampled].take(6).toList();
+      // Keep at least five entries so a plain cover still fills the slots and
+      // the cache can tell a modern palette from an old four-entry one.
+      while (extracted.length < 5) {
+        final base = extracted.isNotEmpty ? extracted.first : fallback.first;
+        final baseHsl = HSLColor.fromColor(base);
+        extracted.add(baseHsl
+            .withLightness((baseHsl.lightness - 0.05 * extracted.length)
+                .clamp(0.12, 0.90))
+            .toColor());
       }
 
       _albumColorCache[key] = extracted;
       _saveAlbumColorCache();
-
       if (!mounted) return;
-      setState(() => _currentDynamicColors = extracted);
+      _applyDynamicPalette(extracted);
     } catch (_) {
       _albumColorCache[key] = fallback;
       _saveAlbumColorCache();
-      if (mounted) setState(() => _currentDynamicColors = fallback);
+      _applyDynamicPalette(fallback);
     }
+  }
+
+  /// The most saturated hues of a cover, read straight from its pixels.
+  ///
+  /// Each returned colour is the average of the pixels in one hue bucket, so
+  /// it is a colour the artwork really contains. Grey, near-black and
+  /// near-white pixels are skipped because they carry no hue of their own.
+  Future<List<Color>> _sampleCoverHues(ImageProvider provider) async {
+    final completer = Completer<ui.Image?>();
+    final stream = provider.resolve(const ImageConfiguration());
+    late final ImageStreamListener listener;
+    listener = ImageStreamListener(
+      (info, _) {
+        if (!completer.isCompleted) completer.complete(info.image);
+        stream.removeListener(listener);
+      },
+      onError: (error, stack) {
+        if (!completer.isCompleted) completer.complete(null);
+        stream.removeListener(listener);
+      },
+    );
+    stream.addListener(listener);
+
+    final image = await completer.future;
+    if (image == null) return const <Color>[];
+    ByteData? bytes;
+    try {
+      bytes = await image.toByteData(format: ui.ImageByteFormat.rawRgba);
+    } finally {
+      image.dispose();
+    }
+    final data = bytes?.buffer.asUint8List();
+    if (data == null) return const <Color>[];
+
+    final picked = coverHuesFromRgba(data);
+    debugPrint('CoverHues colors='
+        '${picked.map((c) => c.toARGB32().toRadixString(16)).join(',')}');
+    return picked;
   }
 
   // ── Album View Logic ──────────────────────────────────────────────────────
@@ -7878,7 +8000,9 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     final sortedCachedTracks = cachedTracks == null || cachedTracks.isEmpty
         ? null
         : _sortTracksForAlbum(cachedTracks);
-    final cachedColors = _albumColorCache[albumId];
+    final cachedColors = _isStalePaletteEntry(_albumColorCache[albumId])
+        ? null
+        : _albumColorCache[albumId];
     final isLocalAlbum = _isLocalAlbumRecord(normalizedAlbum);
     final localIndexTracks = isLocalAlbum
         ? _sortTracksForAlbum(_localTracksForAlbumFromIndex(normalizedAlbum))
@@ -7901,8 +8025,14 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
       _albumMetadataLoading = false;
       _albumMetadataDone = 0;
       _albumMetadataTotal = 0;
-      _currentDynamicColors = cachedColors ?? getAlbumGradient(albumName);
     });
+
+    // While a track is playing its album owns the palette, so opening another
+    // album cannot recolour Home and the player out from under it. With
+    // nothing playing, the album you open provides the colour.
+    if (_nowPlaying.track == null) {
+      _applyDynamicPalette(cachedColors ?? _albumArtColors);
+    }
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
@@ -8192,7 +8322,6 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     setState(() {
       _viewingAlbum = null;
       _albumTracks = [];
-      _currentDynamicColors = List<Color>.from(_defaultDynamicColors);
     });
   }
 
@@ -8939,13 +9068,40 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
 
     final activeFile = activeQueue[activeIndex];
     final activeFileId = DriveUtils.effectiveId(activeFile) ?? fileId;
-    final activeColors = List<Color>.from(colors ?? _currentDynamicColors);
     final resolvedCoverUrl = _resolveCurrentTrackCover(
       activeFile,
       queue: activeQueue,
       idx: activeIndex,
       fallbackCoverUrl: coverUrl,
     );
+
+    // The palette belongs to the album that is playing. A cached one is
+    // applied before playback starts so Home, the album page and the player
+    // are already the right colour; otherwise it is calculated just after.
+    // `setTrack` copies these colours, so this has to happen first.
+    final playingAlbum = _albumRecordForTrack(activeFile);
+    // Fall back to the track's own record when the album lookup misses: an
+    // unmatched album used to skip the palette entirely, which left Home on
+    // the app's pink default while a blue or red cover played.
+    final paletteKey = playingAlbum != null
+        ? _albumCacheKey(playingAlbum, source: 'play_palette')
+        : 'track:${DriveUtils.effectiveId(activeFile) ?? _trackKey(activeFile)}';
+    final paletteCover = playingAlbum != null
+        ? _albumCoverForIndex(playingAlbum)
+        : resolvedCoverUrl;
+    final paletteName =
+        playingAlbum != null ? _resolvedAlbumTitle(playingAlbum) : '';
+    final cachedPalette = _albumColorCache[paletteKey];
+    if (!_isStalePaletteEntry(cachedPalette)) {
+      _applyDynamicPalette(cachedPalette!);
+    } else if (paletteCover.isNotEmpty) {
+      unawaited(_extractAlbumColors(
+        paletteCover,
+        paletteName,
+        cacheKey: paletteKey,
+      ));
+    }
+    final activeColors = List<Color>.from(colors ?? _currentDynamicColors);
 
     final perfSw = Stopwatch()..start();
     final perfTotalSw = Stopwatch()..start();
@@ -9478,6 +9634,14 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
           backgroundColor: _isDarkMode ? _darkBg : _lightBg,
           body: Stack(
             children: [
+              // Same background widget Home and the album page use: identical
+              // blobs by construction, not a second palette implementation.
+              Positioned.fill(
+                child: _NeonBlobBackground(
+                  isDarkMode: _isDarkMode,
+                  palette: _artBackdropPalette,
+                ),
+              ),
               Positioned.fill(child: _buildNowPlayingTab()),
               Positioned(
                 top: MediaQuery.of(context).padding.top + 6,

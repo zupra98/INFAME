@@ -1589,9 +1589,8 @@ class _PlayerFloatingBar extends StatelessWidget {
                                   height: 40,
                                   alignment: Alignment.center,
                                   decoration: BoxDecoration(
-                                    color: isDarkMode
-                                        ? Colors.white.withOpacity(0.20)
-                                        : _lightAccentPink.withOpacity(0.12),
+                                    color: _albumAccent(colors, isDarkMode)
+                                        .withOpacity(0.18),
                                     shape: BoxShape.circle,
                                   ),
                                   // No fade: cross-fading play into pause
@@ -1605,9 +1604,8 @@ class _PlayerFloatingBar extends StatelessWidget {
                                             width: 20,
                                             height: 20,
                                             child: CircularProgressIndicator(
-                                              color: isDarkMode
-                                                  ? Colors.white
-                                                  : _lightAccentPink,
+                                              color: _albumAccent(
+                                                  colors, isDarkMode),
                                               strokeWidth: 2.1,
                                             ),
                                           )
@@ -1615,9 +1613,8 @@ class _PlayerFloatingBar extends StatelessWidget {
                                             isPlaying
                                                 ? Icons.pause_rounded
                                                 : Icons.play_arrow_rounded,
-                                            color: isDarkMode
-                                                ? Colors.white
-                                                : _lightAccentPink,
+                                            color: _albumAccent(
+                                                colors, isDarkMode),
                                             size: 30,
                                           ),
                                   ),
@@ -1635,15 +1632,12 @@ class _PlayerFloatingBar extends StatelessWidget {
                                   height: 40,
                                   alignment: Alignment.center,
                                   decoration: BoxDecoration(
-                                    color: isDarkMode
-                                        ? Colors.white.withOpacity(0.20)
-                                        : _lightAccentPink.withOpacity(0.12),
+                                    color: _albumAccent(colors, isDarkMode)
+                                        .withOpacity(0.18),
                                     shape: BoxShape.circle,
                                   ),
                                   child: Icon(Icons.skip_next_rounded,
-                                      color: isDarkMode
-                                          ? Colors.white
-                                          : _lightAccentPink,
+                                      color: _albumAccent(colors, isDarkMode),
                                       size: 27),
                                 ),
                               ),
@@ -1675,10 +1669,11 @@ class _PlayerFloatingBar extends StatelessWidget {
                                       backgroundColor: isDarkMode
                                           ? Colors.white.withOpacity(0.15)
                                           : _lightAccentPink.withOpacity(0.10),
+                                      // The progress line is the one accent the
+                                      // mini player shows, so it carries the
+                                      // album colour instead of plain white.
                                       valueColor: AlwaysStoppedAnimation<Color>(
-                                        isDarkMode
-                                            ? Colors.white.withOpacity(0.80)
-                                            : _lightAccentPink,
+                                        _albumAccent(colors, isDarkMode),
                                       ),
                                     ),
                                   );
@@ -1832,6 +1827,10 @@ class _FullScreenPlayerSheet extends StatefulWidget {
   final Map<String, Duration> knownTrackDurations;
   final String? Function(drive.File track)? coverForTrack;
 
+  /// Colours from the playing album's cover, shared with Home and the album
+  /// page. Null keeps the app palette.
+  final List<Color>? backdropPalette;
+
   const _FullScreenPlayerSheet({
     required this.player,
     required this.onNext,
@@ -1847,6 +1846,7 @@ class _FullScreenPlayerSheet extends StatefulWidget {
     required this.knownTrackDurationsMs,
     required this.knownTrackDurations,
     this.coverForTrack,
+    this.backdropPalette,
   });
 
   @override
@@ -2109,58 +2109,11 @@ class _FullScreenPlayerSheetState extends State<_FullScreenPlayerSheet> {
                   : const BorderRadius.vertical(top: Radius.circular(36)),
               child: Stack(
                 children: [
-                  Positioned.fill(
-                    child: Container(
-                      color: widget.isDarkMode
-                          ? const Color(0xFF050508)
-                          : _lightBg,
-                      child: widget.isDarkMode
-                          ? _NeonBlobBackground(isDarkMode: true)
-                          : _NeonBlobBackground(isDarkMode: false),
-                    ),
-                  ),
-                  Positioned.fill(
-                    child: DecoratedBox(
-                      decoration: BoxDecoration(
-                        gradient: LinearGradient(
-                          begin: Alignment.topCenter,
-                          end: Alignment.bottomCenter,
-                          colors: widget.isDarkMode
-                              ? [
-                                  Colors.black.withOpacity(0.10),
-                                  Colors.black.withOpacity(0.42),
-                                ]
-                              : [
-                                  _lightSurface.withOpacity(0.0),
-                                  _lightSurface.withOpacity(0.0),
-                                ],
-                        ),
-                      ),
-                    ),
-                  ),
-                  if (provider != null)
-                    Positioned.fill(
-                      // 64 σ at this opacity behind the 2× scaled cover is
-                      // visually indistinguishable from 160 σ, and far cheaper:
-                      // this subtree is rebuilt on every playback event.
-                      child: RepaintBoundary(
-                        child: Opacity(
-                          opacity: widget.isDarkMode ? 0.14 : 0.09,
-                          child: Transform.scale(
-                            scale: 2.0,
-                            // A 24 px decode magnified is the cheapest blur
-                            // there is: no filter pass, just texture scaling.
-                            child: Image(
-                              image: ResizeImage(provider!, width: 24,
-                                  height: 24, allowUpscaling: true),
-                              fit: BoxFit.cover,
-                              gaplessPlayback: true,
-                              filterQuality: FilterQuality.low,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
+                  // The player draws no background of its own. The route
+                  // behind it paints the same _NeonBlobBackground as Home and
+                  // the album page, at the same size and position, so all
+                  // three are the same blobs instead of three implementations
+                  // that drift apart.
                   Positioned.fill(
                     child: DecoratedBox(
                       decoration: BoxDecoration(
@@ -2170,15 +2123,12 @@ class _FullScreenPlayerSheetState extends State<_FullScreenPlayerSheet> {
                           colors: widget.isDarkMode
                               ? [
                                   Colors.transparent,
-                                  Colors.black.withOpacity(0.24),
-                                  Colors.black.withOpacity(0.72),
+                                  Colors.black.withOpacity(0.30),
                                 ]
                               : [
                                   Colors.transparent,
-                                  _lightBg.withOpacity(0.0),
-                                  _lightBg.withOpacity(0.0),
+                                  Colors.white.withOpacity(0.14),
                                 ],
-                          stops: const [0.0, 0.35, 1.0],
                         ),
                       ),
                     ),
@@ -2317,10 +2267,10 @@ class _FullScreenPlayerSheetState extends State<_FullScreenPlayerSheet> {
                                             child: Slider(
                                               value: value,
                                               max: max,
-                                              activeColor: widget.isDarkMode
-                                                  ? Colors.white
-                                                      .withOpacity(0.88)
-                                                  : _lightAccentPink,
+                                              activeColor: _albumAccent(
+                                                _nowPlaying.dynamicColors,
+                                                widget.isDarkMode,
+                                              ),
                                               inactiveColor: widget.isDarkMode
                                                   ? Colors.white
                                                       .withOpacity(0.14)
@@ -2382,9 +2332,10 @@ class _FullScreenPlayerSheetState extends State<_FullScreenPlayerSheet> {
                                 IconButton(
                                   icon: Icon(Icons.skip_previous_rounded,
                                       size: compact ? 36 : 40,
-                                      color: widget.isDarkMode
-                                          ? Colors.white.withOpacity(0.90)
-                                          : _lightAccentPink.withOpacity(0.90)),
+                                      color: _albumAccent(
+                                              _nowPlaying.dynamicColors,
+                                              widget.isDarkMode)
+                                          .withOpacity(0.90)),
                                   onPressed: () {
                                     HapticFeedback.selectionClick();
                                     widget.onPrev();
@@ -2404,9 +2355,10 @@ class _FullScreenPlayerSheetState extends State<_FullScreenPlayerSheet> {
                                     width: compact ? 62 : 68,
                                     height: compact ? 62 : 68,
                                     decoration: BoxDecoration(
-                                      color: widget.isDarkMode
-                                          ? Colors.white.withOpacity(0.10)
-                                          : _lightAccentPink.withOpacity(0.10),
+                                      color: _albumAccent(
+                                              _nowPlaying.dynamicColors,
+                                              widget.isDarkMode)
+                                          .withOpacity(0.16),
                                       shape: BoxShape.circle,
                                     ),
                                     child: Center(
@@ -2420,9 +2372,9 @@ class _FullScreenPlayerSheetState extends State<_FullScreenPlayerSheet> {
                                                 height: 30,
                                                 child:
                                                     CircularProgressIndicator(
-                                                  color: widget.isDarkMode
-                                                      ? Colors.white
-                                                      : _lightAccentPink,
+                                                  color: _albumAccent(
+                                                      _nowPlaying.dynamicColors,
+                                                      widget.isDarkMode),
                                                   strokeWidth: 2.0,
                                                 ),
                                               )
@@ -2430,9 +2382,9 @@ class _FullScreenPlayerSheetState extends State<_FullScreenPlayerSheet> {
                                                 isPlaying
                                                     ? Icons.pause_rounded
                                                     : Icons.play_arrow_rounded,
-                                                color: widget.isDarkMode
-                                                    ? Colors.white
-                                                    : _lightAccentPink,
+                                                color: _albumAccent(
+                                                    _nowPlaying.dynamicColors,
+                                                    widget.isDarkMode),
                                                 size: compact ? 44 : 48,
                                               ),
                                       ),
@@ -2443,9 +2395,10 @@ class _FullScreenPlayerSheetState extends State<_FullScreenPlayerSheet> {
                                 IconButton(
                                   icon: Icon(Icons.skip_next_rounded,
                                       size: compact ? 36 : 40,
-                                      color: widget.isDarkMode
-                                          ? Colors.white.withOpacity(0.90)
-                                          : _lightAccentPink.withOpacity(0.90)),
+                                      color: _albumAccent(
+                                              _nowPlaying.dynamicColors,
+                                              widget.isDarkMode)
+                                          .withOpacity(0.90)),
                                   onPressed: () {
                                     HapticFeedback.selectionClick();
                                     widget.onNext();

@@ -10,7 +10,7 @@ extension BuildDriveTabExtension on _MainScreenState {
         'DriveSettings using loaded folder list count = ${folders.length}');
     final colors = _safeColors(_currentDynamicColors);
     final bgColor = _isDarkMode ? _darkBg : _lightBg;
-    final glowColor = _isDarkMode ? _neonPurple : _neonMagenta;
+    final glowColor = _paletteGlowSecondary;
     final textColor = _isDarkMode ? _darkTextPri : _lightTextPri;
     final subTextColor = _isDarkMode ? _darkTextSub : _lightTextSub;
     final hasLoadedRootFolders =

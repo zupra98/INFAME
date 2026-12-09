@@ -29,9 +29,10 @@ extension BuildHomeTabExtension on _MainScreenState {
       );
     }
 
-    // _brainAlbums() already returns resolved albums, so no need to call _resolvedAlbumMap again
-    final recent = _recentBrainAlbums(limit: 14);
-    final played = _lastPlayedAlbums(limit: 10);
+    // One raw pass over the albums, then a resolve for the rows that show.
+    final raw = _rawBrainAlbums();
+    final recent = _recentBrainAlbums(raw, limit: 14);
+    final played = _lastPlayedAlbums(raw, limit: 10);
     final primaryAlbums = played.isNotEmpty ? played : recent;
     final allAlbums = _albums;
     final library = allAlbums

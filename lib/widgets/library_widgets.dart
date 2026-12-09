@@ -1255,7 +1255,11 @@ class _TrackGlassTileState extends State<_TrackGlassTile>
         final isLiked = widget.isLiked ?? false;
         final meta = DriveUtils.getTrackMeta(widget.track);
         final colors = _safeColors(_nowPlaying.dynamicColors);
-        final glowColor = darkMode ? _neonPurple : _lightAccentPink;
+        // Follow the shared palette so the mini player stops glowing purple
+        // over an album that is yellow or grey.
+        final glowColor = colors.length > 1
+            ? colors[1]
+            : (darkMode ? _neonPurple : _lightAccentPink);
         // The playing track is marked by a brighter row, its weight and the
         // equaliser icon, never by the accent: purple text on the tinted row
         // was hard to read.
@@ -1636,12 +1640,17 @@ class _NavBarItem extends StatelessWidget {
   final bool isSelected;
   final VoidCallback onTap;
 
+  /// The album's colour when the app follows the artwork. Null keeps the plain
+  /// white the bar always used.
+  final Color? accent;
+
   const _NavBarItem({
     required this.icon,
     required this.label,
     required this.isDarkMode,
     required this.isSelected,
     required this.onTap,
+    this.accent,
   });
 
   @override
@@ -1659,10 +1668,14 @@ class _NavBarItem extends StatelessWidget {
           height: 34,
           padding: const EdgeInsets.symmetric(vertical: 2, horizontal: 4),
           decoration: BoxDecoration(
-            color: Colors.transparent,
+            color: accent != null && isSelected
+                ? accent!.withOpacity(0.14)
+                : Colors.transparent,
             borderRadius: BorderRadius.circular(999),
             border: Border.all(
-              color: Colors.white.withOpacity(0.10),
+              color: accent != null
+                  ? accent!.withOpacity(isSelected ? 0.32 : 0.14)
+                  : Colors.white.withOpacity(0.10),
               width: 1,
             ),
           ),
@@ -1674,13 +1687,15 @@ class _NavBarItem extends StatelessWidget {
               children: [
                 Icon(
                   icon,
-                  color: isDarkMode
-                      ? (isSelected
-                          ? Colors.white
-                          : Colors.white.withOpacity(0.72))
-                      : (isSelected
-                          ? _lightNavIconPink
-                          : _lightNavIconPink.withOpacity(0.70)),
+                  color: accent != null
+                      ? (isSelected ? accent! : accent!.withOpacity(0.70))
+                      : (isDarkMode
+                          ? (isSelected
+                              ? Colors.white
+                              : Colors.white.withOpacity(0.72))
+                          : (isSelected
+                              ? _lightNavIconPink
+                              : _lightNavIconPink.withOpacity(0.70))),
                   size: 17,
                 ),
                 const SizedBox(height: 1),
@@ -1691,13 +1706,15 @@ class _NavBarItem extends StatelessWidget {
                   style: _interStyle(
                     fontSize: 8.0,
                     fontWeight: FontWeight.w800,
-                    color: isDarkMode
-                        ? (isSelected
-                            ? Colors.white
-                            : Colors.white.withOpacity(0.72))
-                        : (isSelected
-                            ? _lightNavIconPink
-                            : _lightNavIconPink.withOpacity(0.70)),
+                    color: accent != null
+                        ? (isSelected ? accent! : accent!.withOpacity(0.70))
+                        : (isDarkMode
+                            ? (isSelected
+                                ? Colors.white
+                                : Colors.white.withOpacity(0.72))
+                            : (isSelected
+                                ? _lightNavIconPink
+                                : _lightNavIconPink.withOpacity(0.70))),
                   ),
                 ),
               ],

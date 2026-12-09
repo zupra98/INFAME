@@ -259,6 +259,35 @@ List<Color> _safeColors(List<Color> colors) {
   return _defaultDynamicColors;
 }
 
+/// True when [colors] came from an album cover rather than the app palette.
+bool _isArtPalette(List<Color> colors) {
+  final safe = _safeColors(colors);
+  return safe[0].toARGB32() != _defaultDynamicColors[0].toARGB32() ||
+      safe[1].toARGB32() != _defaultDynamicColors[1].toARGB32();
+}
+
+/// The one accent colour the app paints: buttons, pills, progress lines and
+/// slider tracks. It is the album's second cover colour, lifted so it reads on
+/// the backdrop, and the white (dark) or pink (light) the app always used when
+/// the album colours are off.
+Color _albumAccent(List<Color> colors, bool isDarkMode) {
+  if (!_isArtPalette(colors)) {
+    return isDarkMode ? Colors.white.withOpacity(0.88) : _lightAccentPink;
+  }
+  final hsl = HSLColor.fromColor(_safeColors(colors)[1]);
+  final lightness = isDarkMode
+      ? hsl.lightness.clamp(0.58, 0.82)
+      : hsl.lightness.clamp(0.36, 0.54);
+  // A grey cover has no hue to lift, so it keeps its own low saturation.
+  final saturation = hsl.saturation < 0.12
+      ? hsl.saturation
+      : hsl.saturation.clamp(0.35, 1.0);
+  return hsl
+      .withLightness(lightness.toDouble())
+      .withSaturation(saturation.toDouble())
+      .toColor();
+}
+
 String _colorToHex(Color color) {
   return color.value.toRadixString(16).padLeft(8, '0');
 }
